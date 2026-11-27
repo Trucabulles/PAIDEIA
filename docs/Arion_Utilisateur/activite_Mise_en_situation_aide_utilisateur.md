@@ -129,7 +129,15 @@ Changer de modèle conserve le contenu et les embranchements. Une nouvelle activ
 
 Dans **Apparence**, réglez séparément la couleur du bandeau et celle des boutons et du cartouche. Le texte et les icônes s’adaptent au contraste du fond. **Couleur par défaut** rétablit les couleurs du thème.
 
-Pour ajuster le cadrage en **Réponses en bas** ou **Portrait compact**, double-cliquez sur le personnage dans l’éditeur, puis faites glisser l’image horizontalement ou verticalement. Dans ces deux modèles, utilisez la molette, le pincement du trackpad ou **Ctrl + / Ctrl −** pour zoomer ou dézoomer pendant l’ajustement. Le réglage est mémorisé pour la pose et le modèle. Appuyez sur **Échap** pour terminer l’ajustement.
+Pour ajuster le cadrage en **Réponses en bas** ou **Portrait compact**, double-cliquez sur le personnage dans l’éditeur, puis faites glisser l’image horizontalement ou verticalement. Dans ces deux modèles, utilisez la molette, le pincement du trackpad ou **Ctrl + / Ctrl −** pour zoomer ou dézoomer pendant l’ajustement. Appuyez sur **Échap** pour terminer l’ajustement.
+
+Le cadrage de l’introduction définit la position et le zoom par défaut des écrans
+suivants, y compris la conclusion et les poses de feedback. Chaque écran peut
+ensuite être ajusté séparément, même s’il utilise la même image qu’un autre écran.
+Un écran ajusté conserve son cadrage lorsque celui de l’introduction change.
+Les réglages sont indépendants entre les deux modèles. Les anciens cadrages par
+pose restent conservés et prioritaires sur la valeur commune, jusqu’à un nouvel
+ajustement de l’écran. Le rendu est identique dans l’éditeur, l’aperçu LMS et le SCORM.
 
 ## Personnaliser l’arrière-plan
 

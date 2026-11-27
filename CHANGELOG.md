@@ -1,5 +1,9 @@
 # Changelog PAIDEIA
 
+## 1.1.26331 - 27 novembre 2026
+
+- Correctifs.
+
 ## 1.1.26326 - 22 novembre 2026
 
 - Correctifs.

@@ -882,7 +882,51 @@
 
 .subtitleCueList {
   display: grid;
-  gap: 14px;
+  align-content: start;
+}
+
+.subtitleCueInsertion {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  padding-block: 6px;
+}
+
+.subtitleCueInsertion::before,
+.subtitleCueInsertion::after {
+  content: "";
+  height: 1px;
+  flex: 1;
+  background: rgba(18, 58, 122, 0.12);
+}
+
+.subtitleCueInsertion button {
+  display: grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  min-height: 28px;
+  padding: 4px;
+  border: 1px solid rgba(18, 58, 122, 0.22);
+  border-radius: 50%;
+  background: #fff;
+  color: var(--primary, #163b78);
+  cursor: pointer;
+}
+
+.subtitleCueInsertion button:focus-visible {
+  outline: 2px solid currentColor;
+  outline-offset: 2px;
+}
+
+.subtitleCueInsertion svg {
+  width: 18px;
+  height: 18px;
+  fill: none;
+  stroke: currentColor;
+  stroke-width: 2;
+  stroke-linecap: round;
 }
 
 .subtitleCueCard {
@@ -897,6 +941,13 @@
 .subtitleCueActions {
   flex-wrap: wrap;
   gap: 8px;
+}
+
+.subtitleDeleteExcerpt {
+  max-height: 160px;
+  overflow-y: auto;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
 }
 
 .subtitleTimingRow {

@@ -132,6 +132,20 @@ La taille et la position des sous-titres sont gérées automatiquement et ne son
 
 Les zones de texte de l’éditeur de sous-titres utilisent la correction orthographique disponible selon la langue de transcription ou, à défaut, la langue de l’application.
 
+Un petit bouton **+** entre les segments, avant le premier et après le dernier,
+permet d’insérer un sous-titre manquant. Le nouveau segment est vide et son champ
+de texte reçoit le curseur. Les horaires sont proposés dans l’intervalle libre,
+pour trois secondes au maximum ; s’il n’y a pas d’intervalle disponible, renseignez
+les horaires manuellement. Les segments existants conservent leur texte et leurs
+horaires. La numérotation s’actualise automatiquement. **Enregistrer** conserve
+les ajouts dans la piste de sous-titres ; **Annuler** abandonne les modifications.
+
+La petite corbeille à droite d’un segment ouvre une confirmation. **Annuler**
+conserve le segment ; **Supprimer** le retire du brouillon et actualise la
+numérotation, sans décaler les horaires des autres segments. **Enregistrer**
+applique les suppressions à la piste. **Restaurer la version chargée** permet
+de retrouver les segments de la version initialement ouverte.
+
 Supprimer une vidéo ou une piste de sous-titres de l’activité ne modifie jamais le fichier original conservé sur l’ordinateur.
 
 ## Optimisation facultative

@@ -1257,8 +1257,7 @@ assert.match(panelSource, /actionModePrefix/u, "Written mass-action requests mus
 assert.match(panelSource, /actionVerbPattern\s*=\s*\/\^\(\?:modifier\|modifie\|changer\|change/u, "Action verbs must select Arion's mass-action context");
 assert.match(panelSource, /suggestDesignerActions\(command, 6, translate\)/u, "Mass-actions mode must prioritize executable suggestions");
 assert.match(panelSource, /if \(questionSlot \|\| !command\.trim\(\)\) return \[\]/u, "Suggestions must stay hidden for an empty command and during guided questions");
-assert.match(panelSource, /setInputFocused\(false\);[\s\S]{0,100}\}, 1500\)/u, "Inactive suggestions must close after 1.5 seconds");
-assert.match(panelSource, /onScroll=\{\(\) => setSuggestionsInteractionVersion/u, "Scrolling suggestions must count as interaction");
+assert.doesNotMatch(panelSource, /\}, 1500\)/u, "Reading suggestions must not be limited by an inactivity timeout");
 
 const stylesSource = readFileSync(new URL("../src/styles.css", import.meta.url), "utf8");
 assert.match(stylesSource, /\.designer-actions-suggestions\s*\{[\s\S]{0,180}top:\s*auto[\s\S]{0,120}bottom:\s*calc\(100% \+ 6px\)/u, "Suggestions must open above the command field");

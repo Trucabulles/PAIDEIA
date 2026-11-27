@@ -8842,6 +8842,13 @@ pub fn update_situational_dialogue_framing(
         .filter(|block| block.block_type == "situational-dialogue")
         .ok_or_else(|| "Mise en situation introuvable".to_string())?;
     let same_asset = |asset: &str| normalize_scorm_asset_ref(asset) == framing.asset;
+    if let Some(node_id) = framing.node_id.as_deref() {
+        let node = block.activity_items.iter().find(|item| item.id == node_id)
+            .ok_or_else(|| "Écran de mise en situation introuvable".to_string())?;
+        framing.is_default = node.node_type.as_deref() == Some("introduction");
+    } else if framing.is_default {
+        return Err("Écran d’introduction requis pour le cadrage commun".to_string());
+    }
     let is_pose = block.situational_dialogue_characters.iter().any(|character| {
         character.background_ref.as_deref().is_some_and(same_asset)
             || character.poses.iter().any(|pose| pose.asset_ref.as_deref().is_some_and(same_asset))
@@ -8851,7 +8858,13 @@ pub fn update_situational_dialogue_framing(
     }
 
     if let Some(saved) = block.situational_dialogue_framing.iter_mut()
-        .find(|saved| saved.layout == framing.layout && saved.asset == framing.asset)
+        .find(|saved| saved.layout == framing.layout && if framing.is_default {
+            saved.is_default
+        } else if framing.node_id.is_some() {
+            !saved.is_default && saved.node_id == framing.node_id
+        } else {
+            !saved.is_default && saved.node_id.is_none() && saved.asset == framing.asset
+        })
     {
         *saved = framing;
     } else {
@@ -16186,7 +16199,7 @@ fn build_scorm_course_json(project: &PaideiaProject) -> String {
 fn build_scorm_export_metadata(project: &PaideiaProject) -> String {
     serde_json::to_string_pretty(&serde_json::json!({
         "generator": "PAIDEIA",
-        "generator_version": "1.1.26326",
+        "generator_version": "1.1.26331",
         "exported_at": Utc::now().to_rfc3339(),
         "source_project_id": project.id,
         "source_project_title": project.title,
@@ -16207,7 +16220,7 @@ fn build_scorm_project_snapshot(project: &PaideiaProject) -> String {
     serde_json::to_string_pretty(&serde_json::json!({
         "schemaVersion": 2,
         "generator": "PAIDEIA",
-        "generatorVersion": "1.1.26326",
+        "generatorVersion": "1.1.26331",
         "createdWith": "PAIDEIA",
         "exportDate": Utc::now().to_rfc3339(),
         "payloadType": "PaideiaProject",
@@ -21151,7 +21164,11 @@ fn build_scorm_index(project: &PaideiaProject, project_root: Option<&Path>) -> S
           var pose = SituationalDialogueCharacterPoseSource(node, state);
           if (layout === "compact-portrait" || layout === "responses-below") {{
             var asset = (pose && pose.assetRef) || img.getAttribute("data-dialogue-asset");
-            var framing = dialogueFraming.find(function(value) {{ return value && value.asset === asset; }});
+            var nodeId = node.getAttribute("data-node-id");
+            var framing = dialogueFraming.find(function(value) {{ return value && !value.isDefault && value.nodeId === nodeId; }})
+              || dialogueFraming.find(function(value) {{ return value && value.isDefault && value.nodeId === nodeId; }})
+              || dialogueFraming.find(function(value) {{ return value && !value.nodeId && !value.isDefault && value.asset === asset; }})
+              || dialogueFraming.find(function(value) {{ return value && value.isDefault; }});
             img.style.translate = framing ? framing.x + "% " + framing.y + "%" : "";
             img.style.scale = framing ? String(framing.zoom) : "";
           }}
@@ -32554,6 +32571,11 @@ mod html_package_tests {
             "id": "question-1", "title": "Question", "contentHtml": "<p>Question</p>",
             "assetRefs": ["images/personnage.png"]
         })).unwrap()];
+        for (id, kind) in [("intro", "introduction"), ("question-2", "question"), ("end", "conclusion")] {
+            block.activity_items.push(serde_json::from_value(serde_json::json!({
+                "id":id,"title":"Écran","nodeType":kind,"contentHtml":"<p>Écran</p>","assetRefs":["images/personnage.png"]
+            })).unwrap());
+        }
         let block_id = block.id.clone();
         let project = sample_project(vec![sample_chapter("lesson_1", "Chapitre 1", block, None)]);
         let project_path = root.to_string_lossy().to_string();
@@ -32563,14 +32585,55 @@ mod html_package_tests {
                 project_path.clone(), "lesson_1_page".to_string(), block_id.clone(),
                 crate::models::SituationalDialogueFraming {
                     layout: layout.to_string(), asset: "images/personnage.png".to_string(),
+                    node_id: None, is_default: false,
                     x: 10.0, y: -5.0, zoom: 1.25,
                 },
             ).unwrap();
             let saved = load_project_from_path(&project_path).unwrap();
             let framing = &saved.course.modules[0].chapters[0].pages[0].blocks[0].situational_dialogue_framing;
             assert_eq!(framing.iter().find(|value| value.layout == layout).unwrap().zoom, 1.25);
+            for (id, zoom, common) in [("intro", 1.1, true), ("question-1", 1.4, false), ("intro", 1.2, true)] {
+                update_situational_dialogue_framing(project_path.clone(), "lesson_1_page".into(), block_id.clone(),
+                    crate::models::SituationalDialogueFraming {
+                        layout:layout.into(),asset:"images/personnage.png".into(),node_id:Some(id.into()),
+                        is_default:common,x:12.0,y:-8.0,zoom,
+                    }).unwrap();
+            }
+            let saved = load_project_from_path(&project_path).unwrap();
+            let block = &saved.course.modules[0].chapters[0].pages[0].blocks[0];
+            let frames = &block.situational_dialogue_framing;
+            assert_eq!(frames.iter().filter(|f| f.layout == layout && f.is_default).count(), 1);
+            assert_eq!(frames.iter().find(|f| f.layout == layout && f.is_default).unwrap().zoom, 1.2);
+            assert_eq!(frames.iter().find(|f| f.layout == layout && f.node_id.as_deref() == Some("question-1")).unwrap().zoom, 1.4);
+            assert_eq!(frames.iter().find(|f| f.layout == layout && f.node_id.is_none()).unwrap().zoom, 1.25);
+            assert!(!frames.iter().any(|f| f.node_id.as_deref() == Some("question-2")), "untouched screens inherit, not copied");
+            let before = fs::read(root.join("project.json")).unwrap();
+            assert!(update_situational_dialogue_framing(project_path.clone(), "lesson_1_page".into(), block_id.clone(),
+                crate::models::SituationalDialogueFraming {
+                    layout:layout.into(),asset:"images/personnage.png".into(),node_id:Some("missing".into()),
+                    is_default:false,x:0.0,y:0.0,zoom:1.0,
+                }).is_err());
+            assert_eq!(before, fs::read(root.join("project.json")).unwrap());
         }
         fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    #[ignore = "requires PAIDEIA_EXTERNAL_EMBED_PROJECT and PAIDEIA_EXTERNAL_EMBED_SCORM"]
+    fn scorm_archive_preserves_imported_youtube_and_genially_iframes() {
+        let source = std::env::var("PAIDEIA_EXTERNAL_EMBED_PROJECT").expect("isolated imported project");
+        let output = PathBuf::from(std::env::var("PAIDEIA_EXTERNAL_EMBED_SCORM").expect("review SCORM"));
+        assert!(!output.exists(), "do not overwrite a review SCORM");
+        let project = load_project_from_path(&source).unwrap();
+        write_scorm_archive(None, &source, &project, &output).unwrap();
+        let mut archive = ZipArchive::new(fs::File::open(&output).unwrap()).unwrap();
+        let mut html = String::new();
+        archive.by_name("index.html").unwrap().read_to_string(&mut html).unwrap();
+        assert!(html.contains("https://cdn.embedly.com/widgets/media.html?src="));
+        assert!(html.contains("view.genially.com"));
+        assert!(html.contains("sandbox=\"allow-forms allow-popups allow-pointer-lock allow-presentation allow-same-origin allow-scripts\""));
+        assert!(!html.contains("frame-src about:"), "internal blocking policy must not be injected into SCORM");
+        println!("Verified external iframe SCORM: {}", output.display());
     }
 
     #[test]
@@ -32584,8 +32647,19 @@ mod html_package_tests {
             block.media_layout = Some(layout.to_string());
             block.situational_dialogue_framing = vec![crate::models::SituationalDialogueFraming {
                 layout: layout.to_string(), asset: "images/personnage.png".to_string(),
+                node_id: None, is_default: false,
                 x: 10.0, y: -5.0, zoom: 1.25,
             }];
+            if layout != "classic" {
+                block.situational_dialogue_framing.push(crate::models::SituationalDialogueFraming {
+                    layout:layout.into(),asset:"images/personnage.png".into(),node_id:Some("intro".into()),
+                    is_default:true,x:15.0,y:2.0,zoom:1.15,
+                });
+                block.situational_dialogue_framing.push(crate::models::SituationalDialogueFraming {
+                    layout:layout.into(),asset:"images/personnage.png".into(),node_id:Some("question-1".into()),
+                    is_default:false,x:25.0,y:-2.0,zoom:1.3,
+                });
+            }
             block.activity_items = vec![serde_json::from_value(serde_json::json!({
                 "id": "question-1", "title": "Question", "nodeType": "question",
                 "contentHtml": "<p>Question de vérification</p>",
@@ -32601,6 +32675,10 @@ mod html_package_tests {
             assert!(html.contains(include_str!("scorm/scorm_rich_references.js")));
             assert!(html.contains(&format!("data-dialogue-layout=\"{layout}\"")));
             assert!(html.contains("img.style.scale = framing ? String(framing.zoom)"));
+            if layout != "classic" {
+                assert!(html.contains("&quot;isDefault&quot;:true"));
+                assert!(html.contains("&quot;nodeId&quot;:&quot;question-1&quot;"));
+            }
             let mut runtime = String::new();
             archive.by_name("js/runtime.js").unwrap().read_to_string(&mut runtime).unwrap();
             assert!(runtime.contains(include_str!("scorm/scorm_rich_references.js")));

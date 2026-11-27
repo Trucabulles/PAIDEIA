@@ -94,11 +94,27 @@ export function createEmptyVttCue(index: number, previousEnd?: string): VttCue {
   const previousEndMs = previousEnd ? parseVttTimestamp(previousEnd) : null;
   const startMs = previousEndMs ?? index * 3_000;
   return {
-    id: `cue-new-${Date.now()}-${index}`,
+    id: `cue-new-${crypto.randomUUID()}`,
     identifier: "",
     start: formatVttTimestamp(startMs),
     end: formatVttTimestamp(startMs + 3_000),
     settings: "",
     text: ""
   };
+}
+
+export function createInsertedVttCue(cues: VttCue[], index: number, durationMs?: number): VttCue {
+  const cue = createEmptyVttCue(index);
+  const previous = cues[index - 1];
+  const next = cues[index];
+  const previousEnd = previous ? parseVttTimestamp(previous.end) : 0;
+  const nextStart = next ? parseVttTimestamp(next.start) : durationMs ?? Infinity;
+  if (previousEnd === null || nextStart === null || nextStart <= previousEnd) {
+    return { ...cue, start: "", end: "" };
+  }
+  const availableEnd = Math.min(nextStart, durationMs ?? Infinity);
+  if (availableEnd <= previousEnd) return { ...cue, start: "", end: "" };
+  const start = !previous && next ? Math.max(0, availableEnd - 3000) : previousEnd;
+  const end = Math.min(start + 3000, availableEnd);
+  return { ...cue, start: formatVttTimestamp(start), end: formatVttTimestamp(end) };
 }

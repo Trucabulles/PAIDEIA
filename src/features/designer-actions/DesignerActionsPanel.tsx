@@ -155,8 +155,6 @@ export function DesignerActionsPanel({
   const [inputFocused, setInputFocused] = useState(false);
   const [catalogOpen, setCatalogOpen] = useState(false);
   const [activeSuggestionIndex, setActiveSuggestionIndex] = useState<number | null>(null);
-  const [suggestionsHovered, setSuggestionsHovered] = useState(false);
-  const [suggestionsInteractionVersion, setSuggestionsInteractionVersion] = useState(0);
   const [welcomeGreeting, setWelcomeGreeting] = useState(nextWelcomeGreeting);
   const inputRef = useRef<HTMLInputElement>(null);
   const conversationRef = useRef<HTMLDivElement>(null);
@@ -209,15 +207,6 @@ export function DesignerActionsPanel({
     if (open && !previouslyOpenRef.current) setWelcomeGreeting(nextWelcomeGreeting());
     previouslyOpenRef.current = open;
   }, [open]);
-
-  useEffect(() => {
-    if (!suggestionsVisible || suggestionsHovered) return;
-    const timeoutId = window.setTimeout(() => {
-      setInputFocused(false);
-      setActiveSuggestionIndex(null);
-    }, 1500);
-    return () => window.clearTimeout(timeoutId);
-  }, [activeSuggestionIndex, command, suggestionsHovered, suggestionsInteractionVersion, suggestionsVisible]);
 
   function submitCommand(value:string, options?: { keepSuggestionsClosed?: boolean }) {
     if(busy || !value.trim())return;
@@ -276,7 +265,6 @@ export function DesignerActionsPanel({
     setMode(nextMode);
     setCommand(value);
     setActiveSuggestionIndex(null);
-    setSuggestionsHovered(false);
     setInputFocused(true);
     window.requestAnimationFrame(() => inputRef.current?.focus());
   }
@@ -599,7 +587,6 @@ export function DesignerActionsPanel({
                onChange={(event) => {
                  setCommand(event.target.value);
                  setActiveSuggestionIndex(null);
-                 setSuggestionsHovered(false);
                  setInputFocused(true);
               }}
               onFocus={() => setInputFocused(true)}
@@ -644,9 +631,6 @@ export function DesignerActionsPanel({
               <ul
                 className="designer-actions-suggestions"
                 id="designer-actions-suggestions"
-                onMouseEnter={() => setSuggestionsHovered(true)}
-                onMouseLeave={() => setSuggestionsHovered(false)}
-                onScroll={() => setSuggestionsInteractionVersion((current) => current + 1)}
                 role="listbox"
               >
                 {suggestions.map((suggestion, index) => (
@@ -658,7 +642,6 @@ export function DesignerActionsPanel({
                     onMouseDown={(event) => {
                       event.preventDefault();
                       setCommand(suggestionInputValue(suggestion));
-                      setSuggestionsHovered(false);
                       setInputFocused(false);
                       inputRef.current?.focus();
                     }}

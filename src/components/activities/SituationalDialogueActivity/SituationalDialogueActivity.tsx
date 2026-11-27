@@ -1,6 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { CSSProperties } from "react";
 import { DialogueCharacter } from "./DialogueCharacter";
+import { resolveDialogueFraming } from "./characterFraming";
 import { SelectionRadio } from "../../SelectionRadio";
 import type { ActivityItem, SituationalDialogueCharacter, SituationalDialogueResponse } from "../../../types/project";
 import type { SituationalDialogueActivityProps } from "./types";
@@ -237,16 +238,17 @@ export function SituationalDialogueActivity({
     const character = findSituationalDialogueCharacter(situationalDialogueCharacters, node);
     const asset = imageRef?.trim().replace(/^(?:\.\/)+/, "").replace(/^(?:assets\/)+/, "").replace(/\\/g, "/");
     const adjustableLayout = layout === "responses-below" || layout === "compact-portrait" ? layout : null;
-    const framing = characterFraming?.find(value => value.layout === adjustableLayout && value.asset === asset);
+    const framing = resolveDialogueFraming(characterFraming, layout, node.id, asset);
     return (
       <DialogueCharacter
-        key={layout + ":" + asset}
+        key={layout + ":" + node.id + ":" + asset}
         src={image}
         alt={character?.description?.trim() ?? ""}
         layout={layout}
         framing={framing}
         onCommit={authoringMode && !measure && adjustableLayout && asset && onCharacterFramingChange
-          ? (value) => onCharacterFramingChange({ ...value, layout: adjustableLayout, asset })
+          ? (value) => onCharacterFramingChange({ ...value, layout: adjustableLayout, asset,
+              nodeId: node.id, isDefault: node.nodeType === "introduction" })
           : undefined}
         onStart={() => {
           backgroundDragRef.current = null;

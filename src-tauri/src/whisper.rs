@@ -5,7 +5,7 @@ use crate::commands::{
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::fs;
-use std::io::Read;
+use std::io::{Read, Seek, SeekFrom};
 #[cfg(target_os = "windows")]
 use std::os::windows::process::CommandExt;
 use std::path::{Path, PathBuf};
@@ -468,9 +468,10 @@ struct TimedSubtitleWord {
     text: String,
     start_ms: u64,
     end_ms: u64,
-    source_break_after: bool,
+    sound_event: bool,
 }
 
+#[cfg(test)]
 fn parse_vtt_time(value: &str) -> Option<u64> {
     let normalized = value.trim().replace(',', ".");
     let mut parts = normalized.split(':').collect::<Vec<_>>();
@@ -504,6 +505,7 @@ fn format_vtt_time(value_ms: u64) -> String {
     format!("{hours:02}:{minutes:02}:{seconds:02}.{milliseconds:03}")
 }
 
+#[cfg(test)]
 fn parse_vtt_cues(source: &str) -> Vec<RawSubtitleCue> {
     source
         .split("\n\n")
@@ -542,48 +544,248 @@ fn normalized_word(value: &str) -> String {
 }
 
 fn timed_words(cues: &[RawSubtitleCue]) -> Vec<TimedSubtitleWord> {
-    let mut words = Vec::new();
+    let mut words: Vec<TimedSubtitleWord> = Vec::new();
     for cue in cues {
-        let cue_words = cue.text.split_whitespace().collect::<Vec<_>>();
-        if cue_words.is_empty() {
+        let text = cue.text.trim();
+        if text.is_empty() {
             continue;
         }
-        let weights = cue_words
-            .iter()
-            .map(|word| {
-                word.chars()
-                    .filter(|character| character.is_alphanumeric())
-                    .count()
-                    .max(1) as u64
-            })
-            .collect::<Vec<_>>();
-        let total_weight = weights.iter().sum::<u64>().max(1);
-        let duration = cue.end_ms.saturating_sub(cue.start_ms);
-        let mut elapsed_weight = 0_u64;
-        for (index, word) in cue_words.iter().enumerate() {
-            let start_ms = cue.start_ms + duration.saturating_mul(elapsed_weight) / total_weight;
-            elapsed_weight += weights[index];
-            let end_ms = cue.start_ms + duration.saturating_mul(elapsed_weight) / total_weight;
-            if index == 0
-                && words
-                    .last()
-                    .map(|previous: &TimedSubtitleWord| {
-                        previous.source_break_after
-                            && normalized_word(&previous.text) == normalized_word(word)
-                    })
-                    .unwrap_or(false)
-            {
-                continue;
-            }
-            words.push(TimedSubtitleWord {
-                text: (*word).to_string(),
-                start_ms,
-                end_ms,
-                source_break_after: index + 1 == cue_words.len(),
-            });
+        // The engine supplies word boundaries (-ml 1 -sow). Never invent
+        // word timings by distributing a sentence over its duration.
+        if let Some(event) = words.last_mut().filter(|word| {
+            word.sound_event && word.text.starts_with('[') && !word.text.ends_with(']')
+        }) {
+            event.text.push(' ');
+            event.text.push_str(text);
+            event.end_ms = cue.end_ms;
+            continue;
         }
+        words.push(TimedSubtitleWord {
+            text: text.to_string(),
+            start_ms: cue.start_ms,
+            end_ms: cue.end_ms,
+            sound_event: text.starts_with('[') || matches!(text, "♪" | "♫" | "♬"),
+        });
     }
     words
+}
+
+fn normalize_whisper_json(source: &str) -> Result<String, String> {
+    let data: serde_json::Value = serde_json::from_str(source)
+        .map_err(|error| format!("Horodatages Whisper invalides : {error}"))?;
+    let mut cues = aligned_whisper_cues(&data)?;
+    let duration = data.get("duration_ms").and_then(serde_json::Value::as_u64);
+    // DTW supplies acoustic points, not display intervals. Keep their onsets,
+    // with a short reading tail capped by the following onset and media end.
+    for index in 0..cues.len() {
+        let limit = cues.get(index + 1).map(|cue| cue.start_ms).or(duration).unwrap_or(u64::MAX);
+        cues[index].end_ms = (cues[index].end_ms + 300).min(limit);
+    }
+    resegment_vtt(&cues, duration)
+}
+
+fn aligned_whisper_cues(data: &serde_json::Value) -> Result<Vec<RawSubtitleCue>, String> {
+    let segments = data.get("transcription").and_then(serde_json::Value::as_array)
+        .ok_or("Horodatages détaillés absents de la sortie Whisper")?;
+    let mut cues = Vec::new();
+    for segment in segments {
+        let text = segment.get("text").and_then(serde_json::Value::as_str).unwrap_or("").trim();
+        // Timestamp/special tokens and punctuation-only output do not describe
+        // speech or a sound event. In particular, do not display trailing "...".
+        if !text.chars().any(|c| c.is_alphanumeric() || matches!(c, '♪' | '♫' | '♬')) { continue; }
+        // Non-verbal annotations are optional; never merge them into speech.
+        if (text.starts_with('[') && text.ends_with(']'))
+            || text.chars().all(|c| c.is_whitespace() || matches!(c, '♪' | '♫' | '♬')) { continue; }
+        let (start_ms, end_ms) = segment_dtw_bounds(segment)?;
+        cues.push(RawSubtitleCue { start_ms, end_ms, text: text.to_string() });
+    }
+    // Several words mapped to exactly the same instant have no usable acoustic
+    // alignment. Do not turn such decoder output into an apparent utterance.
+    // This is a timing validity check, never a blacklist of words or domains.
+    let mut aligned = Vec::new();
+    let mut index = 0;
+    while index < cues.len() {
+        let mut end = index + 1;
+        if cues[index].start_ms == cues[index].end_ms {
+            while end < cues.len() && cues[end].start_ms == cues[index].start_ms
+                && cues[end].end_ms == cues[index].end_ms { end += 1; }
+        }
+        if end - index < 3 { aligned.extend_from_slice(&cues[index..end]); }
+        index = end;
+    }
+    Ok(aligned)
+}
+
+fn segment_dtw_bounds(segment: &serde_json::Value) -> Result<(u64, u64), String> {
+    let tokens = segment.get("tokens").and_then(serde_json::Value::as_array)
+            .ok_or("Repères d'alignement DTW absents de la sortie Whisper")?;
+        let anchors = tokens.iter().filter_map(|token| {
+            let text = token.get("text")?.as_str()?;
+            if text.starts_with("[_") || !text.chars().any(char::is_alphanumeric) { return None; }
+            token.get("t_dtw")?.as_i64().filter(|time| *time >= 0)
+                .map(|time| time as u64 * 10)
+        }).collect::<Vec<_>>();
+        // t_dtw is in centiseconds. offsets/from/to are a different, coarse
+        // clock: using them here can put speech over the opening title/music.
+        let start_ms = *anchors.first().ok_or("Repères d'alignement DTW invalides")?;
+        let end_ms = *anchors.last().filter(|end| **end >= start_ms)
+            .ok_or("Fin d'alignement DTW invalide")?;
+    Ok((start_ms, end_ms))
+}
+
+#[derive(Debug)]
+struct SubtitleWindow {
+    from_ms: u64,
+    to_ms: u64,
+    keep_from_ms: u64,
+    keep_to_ms: u64,
+}
+
+fn stitch_subtitle_window(merged: &mut Vec<serde_json::Value>, next: Vec<serde_json::Value>, boundary: u64) {
+    if merged.is_empty() { merged.extend(next); return; }
+    if next.is_empty() { return; }
+    let label = |segment: &serde_json::Value| normalized_word(segment["text"].as_str().unwrap_or(""));
+    let before = merged.iter().map(&label).collect::<Vec<_>>();
+    let after = next.iter().map(&label).collect::<Vec<_>>();
+    let mut best: Option<(u64, usize, usize)> = None;
+    for (left, word) in before.iter().enumerate() {
+        let left_time = segment_dtw_bounds(&merged[left]).unwrap().0;
+        if left_time.abs_diff(boundary) > 5000 || word.is_empty() { continue; }
+        for (right, candidate) in after.iter().enumerate() {
+            let right_time = segment_dtw_bounds(&next[right]).unwrap().0;
+            if word != candidate || left_time.abs_diff(right_time) > 1000 { continue; }
+            let mut count = 0;
+            while left + count < before.len() && right + count < after.len()
+                && before[left + count] == after[right + count] { count += 1; }
+            let unique_single = count == 1 && left_time.abs_diff(right_time) <= 500
+                && before.iter().filter(|item| *item == word).count() == 1
+                && after.iter().filter(|item| *item == word).count() == 1;
+            if count < 2 && !unique_single { continue; }
+            // Join on the same spoken word, rather than cutting independently
+            // on two slightly different DTW clocks (which can lose a word).
+            for offset in 0..count {
+                let left_end = left + offset;
+                let right_end = right + offset;
+                let a = segment_dtw_bounds(&merged[left_end]).unwrap().0;
+                let b = segment_dtw_bounds(&next[right_end]).unwrap().0;
+                let score = a.abs_diff(boundary) + b.abs_diff(boundary) + a.abs_diff(b);
+                if best.as_ref().map(|best| score < best.0).unwrap_or(true) {
+                    best = Some((score, left_end, right_end));
+                }
+            }
+        }
+    }
+    if let Some((_, left, right)) = best {
+        merged.truncate(left + 1);
+        merged.extend(next.into_iter().skip(right + 1));
+    } else {
+        // Silence or unrelated recognition in the overlap: retain the common
+        // time partition, without inventing text from an expected transcript.
+        merged.retain(|segment| segment_dtw_bounds(segment).unwrap().0 < boundary);
+        merged.extend(next.into_iter().filter(|segment| segment_dtw_bounds(segment).unwrap().0 >= boundary));
+    }
+}
+
+fn subtitle_windows(duration_ms: u64) -> Vec<SubtitleWindow> {
+    let mut windows = Vec::new();
+    let mut start = 0;
+    while start < duration_ms {
+        // Each window has its own decoder context. Five seconds on either
+        // side protect words crossing the ownership boundary. Merge a short
+        // tail into the last window rather than decoding silence in isolation.
+        let end = if duration_ms - start <= 40_000 { duration_ms } else { start + 20_000 };
+        windows.push(SubtitleWindow {
+            from_ms: start.saturating_sub(5000),
+            to_ms: (end + 5000).min(duration_ms),
+            keep_from_ms: start,
+            keep_to_ms: end,
+        });
+        start = end;
+    }
+    windows
+}
+
+fn pcm_wav_duration_ms(path: &Path) -> Result<u64, String> {
+    let mut file = fs::File::open(path).map_err(|e| e.to_string())?;
+    let mut header = [0; 12];
+    file.read_exact(&mut header).map_err(|e| e.to_string())?;
+    if &header[..4] != b"RIFF" || &header[8..] != b"WAVE" {
+        return Err("Piste PCM WAV non reconnue".into());
+    }
+    let mut byte_rate = None;
+    loop {
+        let mut chunk = [0; 8];
+        file.read_exact(&mut chunk).map_err(|_| "Durée de la piste PCM introuvable".to_string())?;
+        let size = u32::from_le_bytes(chunk[4..].try_into().unwrap()) as u64;
+        let position = file.stream_position().map_err(|e| e.to_string())?;
+        if &chunk[..4] == b"fmt " && size >= 16 {
+            let mut format = [0; 16];
+            file.read_exact(&mut format).map_err(|e| e.to_string())?;
+            byte_rate = Some(u32::from_le_bytes(format[8..12].try_into().unwrap()) as u64);
+        } else if &chunk[..4] == b"data" {
+            let rate = byte_rate.filter(|rate| *rate > 0).ok_or("Débit PCM invalide")?;
+            let available = file.metadata().map_err(|e| e.to_string())?.len().saturating_sub(position);
+            return Ok(size.min(available).saturating_mul(1000) / rate);
+        }
+        file.seek(SeekFrom::Start(position + size + size % 2)).map_err(|e| e.to_string())?;
+    }
+}
+
+fn run_windowed_subtitles<F: FnMut()>(
+    engine: &Path, model: &Path, model_kind: &str, language: &str,
+    audio: &Path, output: &Path, cancel: Arc<AtomicBool>, mut on_tick: F,
+) -> Result<(Vec<u8>, Vec<u8>), String> {
+    let duration = pcm_wav_duration_ms(audio)?;
+    let mut merged = Vec::new();
+    let mut languages: HashMap<String, usize> = HashMap::new();
+    let mut diagnostics = Vec::new();
+    for (index, window) in subtitle_windows(duration).iter().enumerate() {
+        if cancel.load(Ordering::Relaxed) { return Err("__CANCELLED__".into()); }
+        let base = output.with_file_name(format!("window-{index:04}"));
+        let mut attempt = 0;
+        loop {
+            let context_end = (window.to_ms + attempt * 500).min(duration);
+            let mut command = Command::new(engine);
+            command.arg("-m").arg(model).arg("-f").arg(audio).arg("-l").arg(language)
+                .arg("-ot").arg(window.from_ms.to_string())
+                .arg("-d").arg((context_end - window.from_ms).to_string())
+                .args(["-ojf", "-ml", "1", "-sow", "-nth", "0.6", "-lpt", "-1.0", "-dtw"])
+                .arg(model_kind).arg("-nfa").arg("-of").arg(&base);
+            match run_cancellable_process(command, cancel.clone(), &mut on_tick) {
+                Ok(_) => break,
+                // whisper.cpp can assert on a very short terminal DTW frame.
+                // Retry with more acoustic context; keep the ownership clocks
+                // unchanged and never fall back to coarse offsets.
+                Err(error) if error.contains("filter_width") && attempt < 2
+                    && context_end < duration => {
+                    diagnostics.push(serde_json::json!({"window":index,"retry":attempt + 1,"reason":error}));
+                    attempt += 1;
+                }
+                Err(error) => return Err(error),
+            }
+        }
+        let data: serde_json::Value = serde_json::from_slice(&fs::read(base.with_extension("json")).map_err(|e| e.to_string())?)
+            .map_err(|e| e.to_string())?;
+        let cues = aligned_whisper_cues(&data)?;
+        diagnostics.push(serde_json::json!({"window":index,"core_start_ms":window.keep_from_ms,
+            "core_end_ms":window.keep_to_ms,"aligned_units":cues.len()}));
+        let locale = data.pointer("/result/language").and_then(serde_json::Value::as_str).unwrap_or("und");
+        *languages.entry(locale.to_string()).or_default() += cues.len();
+        let mut next = Vec::new();
+        for segment in data["transcription"].as_array().ok_or("Segments Whisper absents")? {
+            let text = segment["text"].as_str().unwrap_or("").trim();
+            let Ok((start, end)) = segment_dtw_bounds(segment) else { continue; };
+            if !cues.iter().any(|cue| cue.text == text && cue.start_ms == start && cue.end_ms == end) { continue; }
+            if start < duration { next.push(segment.clone()); }
+        }
+        stitch_subtitle_window(&mut merged, next, window.keep_from_ms);
+    }
+    merged.sort_by_key(|segment| segment_dtw_bounds(segment).map(|b| b.0).unwrap_or(u64::MAX));
+    merged.dedup_by(|a, b| a["text"] == b["text"] && segment_dtw_bounds(a).ok() == segment_dtw_bounds(b).ok());
+    let locale = languages.into_iter().max_by_key(|(_, count)| *count).map(|(locale, _)| locale).unwrap_or_else(|| "und".into());
+    let result = serde_json::json!({"result":{"language":locale},"duration_ms":duration,"transcription":merged,"diagnostics":diagnostics});
+    fs::write(output.with_extension("json"), serde_json::to_vec(&result).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
+    Ok((format!("detected language: {locale}").into_bytes(), Vec::new()))
 }
 
 fn ends_sentence(value: &str) -> bool {
@@ -682,8 +884,6 @@ fn subtitle_boundary_score(words: &[TimedSubtitleWord], start: usize, end: usize
         100
     } else if ends_clause(&current.text) {
         55
-    } else if current.source_break_after {
-        20
     } else {
         0
     };
@@ -701,7 +901,7 @@ fn subtitle_boundary_score(words: &[TimedSubtitleWord], start: usize, end: usize
     punctuation_score + clause_score - target_penalty - short_tail_penalty
 }
 
-fn resegment_vtt(cues: &[RawSubtitleCue]) -> Result<String, String> {
+fn resegment_vtt(cues: &[RawSubtitleCue], duration: Option<u64>) -> Result<String, String> {
     let words = timed_words(cues);
     if words.is_empty() {
         return Err("Aucune parole n'a été détectée".to_string());
@@ -709,13 +909,29 @@ fn resegment_vtt(cues: &[RawSubtitleCue]) -> Result<String, String> {
     let mut output = String::from("WEBVTT\n\n");
     let mut start = 0usize;
     while start < words.len() {
-        let max_end = (start + SUBTITLE_MAX_WORDS).min(words.len()) - 1;
+        if words[start].sound_event {
+            output.push_str(&format!("{} --> {}\n{}\n\n",
+                format_vtt_time(words[start].start_ms),
+                format_vtt_time(words[start].end_ms.max(words[start].start_ms + 1)),
+                words[start].text));
+            start += 1;
+            continue;
+        }
+        let mut max_end = (start + SUBTITLE_MAX_WORDS).min(words.len()) - 1;
+        for index in start + 1..=max_end {
+            if words[index].sound_event
+                || words[index].start_ms.saturating_sub(words[index - 1].end_ms) >= 500
+                || words[index].end_ms.saturating_sub(words[start].start_ms) > 8000 {
+                max_end = index - 1;
+                break;
+            }
+        }
         let mut candidates = Vec::new();
         for end in start..=max_end {
             if wrapped_subtitle_lines(&words[start..=end]).is_none() {
                 break;
             }
-            let score = subtitle_boundary_score(&words, start, end);
+            let score = subtitle_boundary_score(&words[..=max_end], start, end);
             if score > i32::MIN {
                 candidates.push((score, end));
             }
@@ -730,10 +946,13 @@ fn resegment_vtt(cues: &[RawSubtitleCue]) -> Result<String, String> {
             .unwrap_or(start);
         let lines = wrapped_subtitle_lines(&words[start..=end])
             .ok_or_else(|| "Impossible de découper les sous-titres générés".to_string())?;
+        let next_onset = words.get(end + 1).map(|word| word.start_ms).unwrap_or(u64::MAX);
+        let display_end = words[end].end_ms.max(words[start].start_ms + 1000)
+            .min(next_onset).min(duration.unwrap_or(u64::MAX));
         output.push_str(&format!(
             "{} --> {}\n{}\n\n",
             format_vtt_time(words[start].start_ms),
-            format_vtt_time(words[end].end_ms.max(words[start].start_ms + 1)),
+            format_vtt_time(display_end.max(words[start].start_ms + 1)),
             lines.join("\n")
         ));
         start = end + 1;
@@ -741,6 +960,7 @@ fn resegment_vtt(cues: &[RawSubtitleCue]) -> Result<String, String> {
     Ok(format!("{}\n", output.trim_end()))
 }
 
+#[cfg(test)]
 fn normalize_vtt(source: &str) -> Result<String, String> {
     let normalized = source
         .trim_start_matches('\u{feff}')
@@ -753,7 +973,7 @@ fn normalize_vtt(source: &str) -> Result<String, String> {
     if cues.is_empty() {
         return Err("Aucune parole n'a été détectée".to_string());
     }
-    resegment_vtt(&cues)
+    resegment_vtt(&cues, None)
 }
 
 fn normalize_transcript_text(source: &str) -> Result<String, String> {
@@ -812,6 +1032,7 @@ pub fn start_subtitle_generation(
     if !model_validation.valid {
         return Err(model_validation.error.unwrap_or_else(|| "Modèle Whisper indisponible".to_string()));
     }
+    let alignment_model = options.model.clone();
     let language = validate_language(&options.language)?;
     let ffmpeg = configured_ffmpeg_path_for_transcription()?;
     let output_kind = options.output_kind.unwrap_or_else(|| "subtitles".to_string());
@@ -856,7 +1077,7 @@ pub fn start_subtitle_generation(
             .join(&worker_task_id);
         let audio_path = temp_root.join("audio.wav");
         let output_base = temp_root.join("draft");
-        let output_vtt = temp_root.join("draft.vtt");
+        let output_json = temp_root.join("draft.json");
         let output_txt = temp_root.join("draft.txt");
         if let Err(error) = fs::create_dir_all(&temp_root) {
             emit_event(&app, SubtitleGenerationEvent {
@@ -940,12 +1161,7 @@ pub fn start_subtitle_generation(
             detected_language: None,
         },
         );
-        let mut whisper_command = Command::new(&engine_path);
-        whisper_command.arg("-m").arg(&model_path);
-        whisper_command.arg("-f").arg(&audio_path);
-        whisper_command.arg("-l").arg(&language);
-        whisper_command.arg(if output_kind == "transcript" { "-otxt" } else { "-ovtt" }).arg("-of").arg(&output_base);
-        let transcription = run_cancellable_process(whisper_command, cancel, || {
+        let mut on_tick = || {
             emit_event(&app, SubtitleGenerationEvent {
                 task_id: worker_task_id.clone(),
                 state: "transcribing".to_string(),
@@ -958,7 +1174,16 @@ pub fn start_subtitle_generation(
                 detected_language: None,
             },
             );
-        });
+        };
+        let transcription = if output_kind == "subtitles" {
+            run_windowed_subtitles(&engine_path, &model_path, &alignment_model, &language,
+                &audio_path, &output_base, cancel, &mut on_tick)
+        } else {
+            let mut command = Command::new(&engine_path);
+            command.arg("-m").arg(&model_path).arg("-f").arg(&audio_path)
+                .arg("-l").arg(&language).arg("-otxt").arg("-of").arg(&output_base);
+            run_cancellable_process(command, cancel, &mut on_tick)
+        };
         let event = match transcription {
             Err(error) if error == "__CANCELLED__" => SubtitleGenerationEvent {
                 task_id: worker_task_id.clone(),
@@ -988,10 +1213,10 @@ pub fn start_subtitle_generation(
                 } else {
                     language.clone()
                 };
-                match fs::read_to_string(if output_kind == "transcript" { &output_txt } else { &output_vtt })
+                match fs::read_to_string(if output_kind == "transcript" { &output_txt } else { &output_json })
                     .map_err(|error| error.to_string())
                     .and_then(|content| {
-                    if output_kind == "transcript" { normalize_transcript_text(&content) } else { normalize_vtt(&content) }
+                    if output_kind == "transcript" { normalize_transcript_text(&content) } else { normalize_whisper_json(&content) }
                 })
                 {
                 Ok(generated_content) => {
@@ -1060,8 +1285,17 @@ pub fn cancel_all_subtitle_generations() -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{detected_whisper_language, normalize_transcript_text, normalize_vtt, normalized_path, validate_language,
+    use super::{detected_whisper_language, normalize_transcript_text, normalize_vtt, normalize_whisper_json, normalized_path, validate_language,
     };
+
+    fn aligned_word(text: &str, from_ms: u64, to_ms: u64) -> serde_json::Value {
+        let boundary = text.char_indices().nth(text.chars().count() / 2).map(|(index, _)| index).unwrap_or(0);
+        let tokens = if boundary > 0 {
+            serde_json::json!([{"text":&text[..boundary],"t_dtw":from_ms / 10},
+                {"text":&text[boundary..],"t_dtw":to_ms / 10}])
+        } else { serde_json::json!([{"text":text,"t_dtw":from_ms / 10}]) };
+        serde_json::json!({"text":text,"offsets":{"from":0,"to":1},"tokens":tokens})
+    }
 
     #[test]
     fn subtitle_generation_accepts_supported_languages() {
@@ -1108,21 +1342,11 @@ mod tests {
 
     #[test]
     fn subtitle_generation_resegments_long_whisper_lines_for_readability() {
-        let source = r#"WEBVTT
-
-00:00:00.000 --> 00:00:03.560
- Bonjour et bienvenue, je serai votre guide pour cette première séquence qui pose les
-
-00:00:03.560 --> 00:00:08.160
- fondations de votre formation, car avant d'agir, il faut d'abord comprendre notre environnement.
-
-00:00:08.160 --> 00:00:12.640
- Nous avancerons en trois temps. Dans la première section, nous aborderons les grands enjeux
-
-00:00:12.640 --> 00:00:17.400
- de la cybersécurité. Vous comprendrez pourquoi le ministère est une cible, quelles menaces
-"#;
-        let result = normalize_vtt(source).expect("resegment generated subtitles");
+        let text = "Bonjour et bienvenue, je serai votre guide pour cette première séquence qui pose les fondations de votre formation, car avant d'agir, il faut d'abord comprendre notre environnement. Nous avancerons en trois temps. Dans la première section, nous aborderons les grands enjeux de la cybersécurité.";
+        let segments = text.split_whitespace().enumerate().map(|(index, word)| {
+            aligned_word(word, index as u64 * 300, (index as u64 + 1) * 300)
+        }).collect::<Vec<_>>();
+        let result = normalize_whisper_json(&serde_json::json!({"transcription": segments}).to_string()).expect("resegment word timestamps");
         let text_lines = result
             .lines()
             .filter(|line| !line.is_empty() && *line != "WEBVTT" && !line.contains("-->"))
@@ -1137,6 +1361,182 @@ mod tests {
         assert!(!result.contains("pose les\nfondations"));
         assert!(!result.contains("de la\ncybersécurité"));
         assert!(result.matches(" --> ").count() > 4);
+    }
+
+    #[test]
+    fn subtitle_generation_omits_nonverbal_events_and_preserves_speech_pauses() {
+        let source = serde_json::json!({"transcription": [
+            {"text":"[Musique]", "offsets":{"from":1000,"to":12000}},
+            aligned_word("Bonjour", 12500, 13000),
+            aligned_word("bonjour", 13000, 13500),
+            aligned_word("Reprise", 20000, 20500),
+            {"text":"[Bruit de porte]", "offsets":{"from":22000,"to":24000}},
+            {"text":"...", "offsets":{"from":25000,"to":29000}}
+        ]});
+        let output = normalize_whisper_json(&source.to_string()).unwrap();
+        let cues = super::parse_vtt_cues(&output);
+        assert_eq!(cues.len(), 2);
+        assert_eq!(cues[0].text, "Bonjour bonjour");
+        assert_eq!((cues[0].start_ms, cues[0].end_ms), (12500,13800));
+        assert_eq!(cues[1].start_ms, 20000);
+    }
+
+    #[test]
+    fn subtitle_generation_rejects_missing_word_timestamps() {
+        assert!(normalize_whisper_json(r#"{"transcription":[{"text":"Bonjour"}]}"#).is_err());
+        assert!(normalize_whisper_json(r#"{"transcription":[{"text":"Bonjour","offsets":{"from":2000,"to":1000}}]}"#).is_err());
+    }
+
+    #[test]
+    fn subtitle_generation_does_not_blacklist_legitimate_words() {
+        let source = serde_json::json!({"transcription":[
+            aligned_word("Amara.org", 1000, 2000)
+        ]});
+        assert!(normalize_whisper_json(&source.to_string()).unwrap().contains("Amara.org"));
+    }
+
+    #[test]
+    fn subtitle_generation_discards_words_collapsed_on_one_acoustic_instant() {
+        let source = serde_json::json!({"transcription":[
+            aligned_word("Bonjour", 1000, 1400),
+            aligned_word("texte", 5000, 5000),
+            aligned_word("sans", 5000, 5000),
+            aligned_word("ancrage", 5000, 5000),
+            aligned_word("fin", 7000, 7400)
+        ]});
+        let output = normalize_whisper_json(&source.to_string()).unwrap();
+        assert!(output.contains("Bonjour"));
+        assert!(output.contains("fin"));
+        assert!(!output.contains("ancrage"));
+    }
+
+    #[test]
+    fn subtitle_generation_uses_dtw_clock_instead_of_coarse_offsets() {
+        let source = serde_json::json!({"transcription":[
+            {"text":"Dans", "offsets":{"from":870,"to":2000},
+                "tokens":[{"text":" Dans","t_dtw":1340}]},
+            {"text":"le", "offsets":{"from":2000,"to":3000},
+                "tokens":[{"text":" le","t_dtw":1358}]},
+            {"text":"cadre", "offsets":{"from":3000,"to":5500},
+                "tokens":[{"text":" cadre","t_dtw":1370}]}
+        ]});
+        let output = normalize_whisper_json(&source.to_string()).unwrap();
+        let raw = super::aligned_whisper_cues(&source).unwrap();
+        assert_eq!((raw[0].start_ms, raw[2].end_ms), (13400, 13700));
+        assert!(output.contains("00:00:13.400 -->"));
+        assert!(!output.contains("00:00:00.870"));
+    }
+
+    #[test]
+    fn subtitle_windows_cover_any_duration_once_with_context_on_both_sides() {
+        for duration in [1, 19_000, 40_000, 40_001, 125_980, 132_373, 3_600_000] {
+            let windows = super::subtitle_windows(duration);
+            assert_eq!(windows.first().unwrap().keep_from_ms, 0);
+            assert_eq!(windows.last().unwrap().keep_to_ms, duration);
+            assert!(windows.windows(2).all(|pair| pair[0].keep_to_ms == pair[1].keep_from_ms));
+            assert!(windows.iter().all(|window| window.from_ms <= window.keep_from_ms
+                && window.to_ms >= window.keep_to_ms && window.to_ms <= duration
+                && window.to_ms - window.from_ms <= 45_000));
+        }
+    }
+
+    #[test]
+    fn subtitle_window_join_preserves_a_word_straddling_two_alignment_clocks() {
+        let mut previous = vec![aligned_word("Ne", 18780, 18780),
+            aligned_word("pas", 18960, 18960), aligned_word("toucher", 19200, 19300),
+            aligned_word("le", 19420, 19420), aligned_word("patient.", 20100, 20300)];
+        let next = vec![aligned_word("Ne", 18700, 18700),
+            aligned_word("pas", 18940, 18940), aligned_word("toucher", 19200, 19300),
+            aligned_word("le", 19460, 19460), aligned_word("patient.\"", 19860, 20200),
+            aligned_word("Suite", 24740, 25000)];
+        super::stitch_subtitle_window(&mut previous, next, 20000);
+        let words = previous.iter().map(|segment| super::normalized_word(segment["text"].as_str().unwrap())).collect::<Vec<_>>();
+        assert_eq!(words, ["ne", "pas", "toucher", "le", "patient", "suite"]);
+    }
+
+    #[test]
+    fn subtitle_display_intervals_are_readable_and_stop_at_media_end() {
+        let source = serde_json::json!({"duration_ms":5100,"transcription":[
+            aligned_word("Bonjour", 1000, 1000), aligned_word("fin", 5000, 5000)
+        ]});
+        let cues = super::parse_vtt_cues(&normalize_whisper_json(&source.to_string()).unwrap());
+        assert_eq!((cues[0].start_ms, cues[0].end_ms), (1000, 2000));
+        assert_eq!((cues[1].start_ms, cues[1].end_ms), (5000, 5100));
+    }
+
+    #[test]
+    #[ignore = "requires PAIDEIA_WHISPER_AUDIO, PAIDEIA_WHISPER_MODEL and PAIDEIA_WHISPER_OUTPUT_DIR"]
+    fn subtitle_generation_runs_the_production_pipeline_on_real_audio() {
+        let audio = std::path::PathBuf::from(std::env::var("PAIDEIA_WHISPER_AUDIO").unwrap());
+        let model = std::path::PathBuf::from(std::env::var("PAIDEIA_WHISPER_MODEL").unwrap());
+        let engine = std::path::PathBuf::from(std::env::var("PAIDEIA_WHISPER_ENGINE").unwrap());
+        let directory = std::path::PathBuf::from(std::env::var("PAIDEIA_WHISPER_OUTPUT_DIR").unwrap());
+        std::fs::create_dir_all(&directory).unwrap();
+        let output = directory.join("draft");
+        assert!(!output.with_extension("json").exists());
+        let duration = super::pcm_wav_duration_ms(&audio).unwrap();
+        super::run_windowed_subtitles(&engine, &model, "medium", "fr", &audio, &output,
+            std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)), || {}).unwrap();
+        let raw = std::fs::read_to_string(output.with_extension("json")).unwrap();
+        let vtt = normalize_whisper_json(&raw).unwrap();
+        let cues = super::parse_vtt_cues(&vtt);
+        assert!(!cues.is_empty());
+        assert!(cues.iter().all(|cue| cue.end_ms <= duration + 100));
+        assert!(cues.windows(2).all(|pair| pair[0].end_ms <= pair[1].start_ms), "overlapping subtitles");
+        assert!(cues.iter().all(|cue| cue.end_ms - cue.start_ms >= 200), "unreadably short subtitle in review corpus");
+        assert!(!cues.iter().any(|cue| cue.text.contains('[')));
+        let normalize = |text: &str| text.chars().flat_map(char::to_lowercase)
+            .map(|c| if c.is_alphanumeric() {c} else {' '}).collect::<String>()
+            // Recognition may spell a number or use its digit. This comparison
+            // changes test expectations only, never generated subtitle content.
+            .split_whitespace().map(|word| if word == "2" { "deux" } else { word })
+            .collect::<Vec<_>>().join(" ");
+        let text = normalize(&cues.iter().map(|cue| cue.text.as_str()).collect::<Vec<_>>().join(" "));
+        if let Ok(expected) = std::env::var("PAIDEIA_WHISPER_EXPECT") {
+            for phrase in serde_json::from_str::<Vec<String>>(&expected).unwrap() {
+                assert!(text.contains(&normalize(&phrase)), "missing spoken phrase: {phrase}");
+            }
+        }
+        assert!(!text.contains("amara"));
+        assert!(!text.contains("sous titrage"));
+        let mut srt = String::new();
+        for (index, block) in vtt.split("\n\n").filter(|block| block.contains("-->")).enumerate() {
+            let mut lines = block.lines();
+            srt.push_str(&format!("{}\n{}\n{}\n\n", index + 1,
+                lines.next().unwrap().replace('.', ","), lines.collect::<Vec<_>>().join("\n")));
+        }
+        std::fs::write(directory.join("sous-titres.vtt"), vtt).unwrap();
+        std::fs::write(directory.join("sous-titres.srt"), srt).unwrap();
+        println!("Production pipeline verified: {} segments, duration {} ms, {}", cues.len(), duration, directory.display());
+    }
+
+    #[test]
+    #[ignore = "requires PAIDEIA_WHISPER_REVIEW_JSON and PAIDEIA_WHISPER_REVIEW_OUTPUT"]
+    fn subtitle_generation_writes_real_review_files_without_replacing_project_subtitles() {
+        let input = std::env::var("PAIDEIA_WHISPER_REVIEW_JSON").expect("engine JSON");
+        let output = std::path::PathBuf::from(std::env::var("PAIDEIA_WHISPER_REVIEW_OUTPUT").expect("review file base"));
+        let vtt = normalize_whisper_json(&std::fs::read_to_string(input).unwrap()).unwrap();
+        let cues = super::parse_vtt_cues(&vtt);
+        assert!(!vtt.to_lowercase().contains("amara"));
+        assert!(!vtt.to_lowercase().contains("sous-titrage"));
+        assert!(!vtt.to_lowercase().contains("sous-titres"));
+        assert!(cues.iter().filter(|cue| cue.text.contains("Musique")).all(|cue| cue.text == "[Musique]"));
+        assert!(cues.windows(2).all(|pair| pair[0].end_ms <= pair[1].start_ms));
+        assert!(cues.iter().filter(|cue| !cue.text.starts_with('[')).all(|cue| cue.end_ms - cue.start_ms <= 8000));
+        assert!(cues.iter().find(|cue| cue.text.contains("Face à")).unwrap().start_ms >= 12000);
+        assert!(cues.iter().find(|cue| cue.text.contains("Si pas")).unwrap().start_ms >= 42000);
+        assert!(cues.iter().filter(|cue| !cue.text.starts_with('[')).last().unwrap().end_ms < 106000);
+        let mut srt = String::new();
+        for (index, block) in vtt.split("\n\n").filter(|block| block.contains("-->")).enumerate() {
+            let mut lines = block.lines();
+            let timing = lines.next().unwrap().replace('.', ",");
+            srt.push_str(&format!("{}\n{}\n{}\n\n", index + 1, timing, lines.collect::<Vec<_>>().join("\n")));
+        }
+        assert!(!output.with_extension("vtt").exists());
+        assert!(!output.with_extension("srt").exists());
+        std::fs::write(output.with_extension("vtt"), vtt).unwrap();
+        std::fs::write(output.with_extension("srt"), srt).unwrap();
+        println!("Review subtitles: {} ({} segments)", output.display(), cues.len());
     }
 
     #[cfg(target_os = "windows")]

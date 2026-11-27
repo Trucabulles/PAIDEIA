@@ -501,6 +501,10 @@ pub struct SituationalDialogueResponse {
 pub struct SituationalDialogueFraming {
     pub layout: String,
     pub asset: String,
+    #[serde(default, rename = "nodeId", skip_serializing_if = "Option::is_none")]
+    pub node_id: Option<String>,
+    #[serde(default, rename = "isDefault", skip_serializing_if = "std::ops::Not::not")]
+    pub is_default: bool,
     pub x: f64,
     pub y: f64,
     pub zoom: f64,

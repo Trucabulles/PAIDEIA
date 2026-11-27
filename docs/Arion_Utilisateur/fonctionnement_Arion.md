@@ -108,6 +108,13 @@ demande complète sans activer le contexte au préalable.
 
 ## Suggestions et validation
 
+Les suggestions de saisie restent ouvertes pendant que vous les consultez,
+sans délai de fermeture automatique. Une sélection ou l’envoi de la demande
+ferme la liste. Si vous poursuivez la saisie, les suggestions s’actualisent.
+Vous pouvez également fermer la liste avec **Échap** ou en cliquant hors du
+champ. Ce fonctionnement s’applique à Arion dans la leçon et dans sa fenêtre
+détachée.
+
 Quand votre saisie correspond à une ou plusieurs demandes connues, Arion peut
 afficher des propositions sous la zone de saisie.
 

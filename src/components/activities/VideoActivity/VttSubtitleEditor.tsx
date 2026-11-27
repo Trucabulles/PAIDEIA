@@ -1,10 +1,12 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { Fragment, useEffect, useMemo, useRef, useState } from "react";
 import { useI18n } from "../../../i18n/react";
 import styles from "./VideoActivity.module.css";
+import { TrashIcon } from "../../authoring/TrashIcon";
 import {
   parseVtt,
   parseVttTimestamp,
   serializeVtt,
+  createInsertedVttCue,
   type VttDocument
 } from "./vtt";
 
@@ -63,7 +65,45 @@ export function VttSubtitleEditor({
   const [loadError, setLoadError] = useState("");
   const [previewSubtitleSrc, setPreviewSubtitleSrc] = useState("");
   const [saving, setSaving] = useState(false);
+  const [deleteCueId, setDeleteCueId] = useState<string | null>(null);
+  const deleteCancelRef = useRef<HTMLButtonElement | null>(null);
+  const deleteTriggerRef = useRef<HTMLButtonElement | null>(null);
+  const editorRef = useRef<HTMLElement | null>(null);
   const videoRef = useRef<HTMLVideoElement | null>(null);
+  const textRefs = useRef(new Map<string, HTMLTextAreaElement>());
+  const pendingFocusRef = useRef<string | null>(null);
+  const deleteCueIndex = draft?.cues.findIndex(cue => cue.id === deleteCueId) ?? -1;
+  const deleteCue = deleteCueIndex >= 0 ? draft?.cues[deleteCueIndex] : null;
+
+  useEffect(() => {
+    if (!deleteCueId) return;
+    editorRef.current?.setAttribute("inert", "");
+    deleteCancelRef.current?.focus();
+    function dismiss(event: KeyboardEvent) {
+      if (event.key === "Escape") {
+        event.preventDefault();
+        event.stopPropagation();
+        setDeleteCueId(null);
+      }
+    }
+    document.addEventListener("keydown", dismiss, true);
+    return () => {
+      document.removeEventListener("keydown", dismiss, true);
+      editorRef.current?.removeAttribute("inert");
+      deleteTriggerRef.current?.focus({ preventScroll: true });
+    };
+  }, [deleteCueId]);
+
+  useEffect(() => {
+    const id = pendingFocusRef.current;
+    if (!id) return;
+    const field = textRefs.current.get(id);
+    if (field) {
+      field.focus({ preventScroll: true });
+      field.closest("article")?.scrollIntoView({ block: "nearest" });
+      pendingFocusRef.current = null;
+    }
+  }, [draft]);
 
   useEffect(() => {
     let cancelled = false;
@@ -138,6 +178,34 @@ export function VttSubtitleEditor({
     void video.play();
   }
 
+  function insertCue(index: number) {
+    if (!draft || saving) return;
+    const seconds = videoRef.current?.duration;
+    const duration = seconds !== undefined && Number.isFinite(seconds) ? Math.round(seconds * 1000) : undefined;
+    const cue = createInsertedVttCue(draft.cues, index, duration);
+    pendingFocusRef.current = cue.id;
+    setDraft({ ...draft, cues: [...draft.cues.slice(0, index), cue, ...draft.cues.slice(index)] });
+  }
+
+  function insertionControl(index: number) {
+    const label = `${t("video.addSubtitleSegment", undefined, "Ajouter un segment")} · ${index + 1}`;
+    return (
+      <div className={styles.subtitleCueInsertion}>
+        <button aria-label={label} title={label} disabled={saving} type="button" onClick={() => insertCue(index)}>
+          <svg aria-hidden="true" viewBox="0 0 24 24"><path d="M12 6v12M6 12h12" /></svg>
+        </button>
+      </div>
+    );
+  }
+
+  function confirmDeleteCue() {
+    if (!draft || !deleteCue) return;
+    const remaining = draft.cues.filter(cue => cue.id !== deleteCue.id);
+    pendingFocusRef.current = remaining[Math.min(deleteCueIndex, remaining.length - 1)]?.id ?? null;
+    setDraft({ ...draft, cues: remaining });
+    setDeleteCueId(null);
+  }
+
   async function save() {
     if (!draft || hasErrors) return;
     setSaving(true);
@@ -151,8 +219,10 @@ export function VttSubtitleEditor({
   }
 
   return (
+    <>
     <div className="paideia-modal-backdrop" onClick={onClose} role="presentation">
       <section
+        ref={editorRef}
         aria-labelledby="video-vtt-editor-title"
         aria-modal="true"
         className={`paideia-modal ${styles.subtitleEditorDialog}`}
@@ -206,14 +276,24 @@ export function VttSubtitleEditor({
               </p>
             ) : null}
             <div className={styles.subtitleCueList}>
+              {insertionControl(0)}
               {draft.cues.map((cue, index) => {
                 const error = validation.errors[cue.id];
                 return (
-                  <article className={styles.subtitleCueCard} key={cue.id}>
+                  <Fragment key={cue.id}>
+                  <article className={styles.subtitleCueCard}>
                     <header className={styles.subtitleCueHeader}>
                       <strong>{t("video.subtitleSegment", { index: index + 1 }, "Segment {index}")}</strong>
                       <div className={styles.subtitleCueActions}>
                         <button className="ghost-pill" onClick={() => previewCue(cue.start)} type="button">{t("video.previewSubtitleSegment", undefined, "Lire")}</button>
+                        <button
+                          aria-label={t("video.deleteSubtitleSegment", { index: index + 1 })}
+                          title={t("video.deleteSubtitleSegment", { index: index + 1 })}
+                          className="danger-pill compact compact-delete-button"
+                          disabled={saving}
+                          onClick={(event) => { deleteTriggerRef.current = event.currentTarget; setDeleteCueId(cue.id); }}
+                          type="button"
+                        ><TrashIcon /></button>
                       </div>
                     </header>
                     <div className={styles.subtitleTimingRow}>
@@ -240,11 +320,17 @@ export function VttSubtitleEditor({
                         lang={spellcheckLanguage}
                         onChange={(event) => updateCue(cue.id, { text: event.target.value })}
                         rows={3}
+                        ref={(element) => {
+                          if (element) textRefs.current.set(cue.id, element);
+                          else textRefs.current.delete(cue.id);
+                        }}
                         spellCheck
                         value={cue.text}
                       />
                     </label>
                   </article>
+                  {insertionControl(index + 1)}
+                  </Fragment>
                 );
               })}
             </div>
@@ -263,5 +349,19 @@ export function VttSubtitleEditor({
         </footer>
       </section>
     </div>
+    {deleteCue ? (
+      <div className="paideia-modal-backdrop" role="presentation" onClick={() => setDeleteCueId(null)}>
+        <section aria-labelledby="subtitle-delete-title" aria-describedby="subtitle-delete-help" aria-modal="true" className="paideia-modal" role="dialog" onClick={(event) => event.stopPropagation()}>
+          <h2 id="subtitle-delete-title">{t("dialog.delete.confirm", undefined, "Confirmer la suppression")}</h2>
+          <p id="subtitle-delete-help">{t("video.deleteSubtitleSegment", { index: deleteCueIndex + 1 })} ?</p>
+          <p className={styles.subtitleDeleteExcerpt}>{deleteCue.text}</p>
+          <div className="modal-actions">
+            <button ref={deleteCancelRef} className="ghost-pill" type="button" onClick={() => setDeleteCueId(null)}>{t("common.cancel", undefined, "Annuler")}</button>
+            <button className="danger-pill" type="button" onClick={confirmDeleteCue}>{t("common.delete", undefined, "Supprimer")}</button>
+          </div>
+        </section>
+      </div>
+    ) : null}
+    </>
   );
 }

@@ -920,6 +920,8 @@ export type CreateBlockInput = {
 export type SituationalDialogueFraming = {
   layout: "responses-below" | "compact-portrait";
   asset: string;
+  nodeId?: string;
+  isDefault?: boolean;
   x: number;
   y: number;
   zoom: number;

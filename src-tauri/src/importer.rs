@@ -180,6 +180,7 @@ pub(crate) fn import_external_scorm_payload(
     rise_json: Value,
     destination_root: &str,
 ) -> Result<ScormImportResult, String> {
+    let rise_json = resolve_rise_localized_course(rise_json, None)?;
     let destination_root = PathBuf::from(destination_root);
     let import_root = destination_root.join("projects");
     fs::create_dir_all(&import_root).map_err(|err| err.to_string())?;
@@ -451,6 +452,60 @@ fn extract_rise_runtime_data_payload(runtime_data_path: &Path) -> Result<Value, 
         .as_str();
     let decoded = STANDARD.decode(encoded).map_err(|err| err.to_string())?;
     serde_json::from_slice(&decoded).map_err(|err| err.to_string())
+}
+
+/// Resolve content before title detection, mapping and media discovery. Locale
+/// codes are metadata: a single `en-us` dictionary can contain French text.
+/// Never combine dictionaries or silently substitute a different language.
+fn resolve_rise_localized_course(
+    mut payload: Value,
+    selected_locale: Option<&str>,
+) -> Result<Value, String> {
+    fn has_reference(value: &Value) -> bool {
+        match value {
+            Value::Object(object) => object.contains_key("l10nId") || object.values().any(has_reference),
+            Value::Array(values) => values.iter().any(has_reference),
+            _ => false,
+        }
+    }
+    fn resolve(value: &Value, dictionary: &serde_json::Map<String, Value>, stack: &mut Vec<String>) -> Result<Value, String> {
+        match value {
+            Value::Object(object) => {
+                if let Some(reference) = object.get("l10nId") {
+                    let id = reference.as_str().ok_or("Référence de localisation Rise invalide.")?;
+                    if stack.iter().any(|ancestor| ancestor == id) || stack.len() >= 128 {
+                        return Err(format!("Liaison de localisation Rise cyclique ou trop profonde : {id}"));
+                    }
+                    let translated = dictionary.get(id).ok_or_else(|| format!("Contenu Rise absent du dictionnaire sélectionné : {id}"))?;
+                    stack.push(id.to_string());
+                    let result = resolve(translated, dictionary, stack);
+                    stack.pop();
+                    return result;
+                }
+                object.iter().map(|(key, child)| Ok((key.clone(), resolve(child, dictionary, stack)?)))
+                    .collect::<Result<serde_json::Map<String, Value>, String>>().map(Value::Object)
+            }
+            Value::Array(values) => values.iter().map(|child| resolve(child, dictionary, stack))
+                .collect::<Result<Vec<_>, _>>().map(Value::Array),
+            _ => Ok(value.clone()),
+        }
+    }
+    let course = payload.get("course").ok_or("Noeud de cours introuvable dans le payload")?;
+    if !has_reference(course) {
+        return Ok(payload);
+    }
+    let translations = payload.pointer("/l10n/translations").and_then(Value::as_object)
+        .ok_or("Dictionnaire de localisation Rise introuvable.")?;
+    let locale = match selected_locale {
+        Some(locale) => locale,
+        None if translations.len() == 1 => translations.keys().next().unwrap().as_str(),
+        _ => return Err(format!("Choisissez une seule langue Rise à importer parmi : {}. Chaque langue doit être importée dans un cours distinct.", translations.keys().cloned().collect::<Vec<_>>().join(", "))),
+    };
+    let dictionary = translations.get(locale).and_then(Value::as_object)
+        .ok_or_else(|| format!("Dictionnaire Rise indisponible pour la langue {locale}."))?;
+    let resolved = resolve(course, dictionary, &mut Vec::new())?;
+    payload["course"] = resolved;
+    Ok(payload)
 }
 
 fn map_rise_json_to_project(
@@ -1172,6 +1227,11 @@ fn map_rise_item_to_block_with_id(
         .iter()
         .any(|action| action.resource_valid == Some(false));
     let rise_symmetric_padding = imported_rise_padding(item);
+    let external_embed = if family == "multimedia" && variant == "embed" {
+        extract_rise_external_embed(&item_entries)
+    } else {
+        None
+    };
 
     let (native_type, title, mut summary, quality, issue_message) = match (family, variant) {
         ("image", "text overlay") => (
@@ -1194,7 +1254,7 @@ fn map_rise_item_to_block_with_id(
             "exact",
             None,
         ),
-        ("text", "paragraph") => (
+        ("text", "paragraph") | ("text", "table") => (
             "rich-text",
             "Texte".to_string(),
             extract_rise_heading_paragraph_or_default(&item_entries, ""),
@@ -1312,6 +1372,13 @@ fn map_rise_item_to_block_with_id(
             "exact",
             None,
         ),
+        ("multimedia", "embed") if external_embed.is_some() => (
+            "html-custom",
+            external_embed.as_ref().unwrap().0.clone(),
+            String::new(),
+            "approximate",
+            Some("Contenu externe conservé dans une iframe HTML. Son chargement reste bloqué dans PAIDEIA ; il est inclus dans le SCORM et nécessite un accès au fournisseur externe.".to_string()),
+        ),
         ("continue", _) => (
             "continue",
             "Continuer".to_string(),
@@ -1362,6 +1429,15 @@ fn map_rise_item_to_block_with_id(
             String::new(),
             "exact",
             None),
+        ("gallery", "centered" | "carousel")
+            if !item_entries.is_empty()
+                && item_entries.iter().all(|entry| explicit_rise_item_image(entry).is_some()) => (
+            "slides",
+            "Présentation".to_string(),
+            String::new(),
+            "approximate",
+            Some("Galerie Rise convertie en Présentation : ordre, images et légendes conservés ; navigation et agrandissement propres à Rise à vérifier.".to_string()),
+        ),
         ("interactive-fullscreen", "scenario") => (
             "situational-dialogue",
             "Mise en situation".to_string(),
@@ -1609,6 +1685,8 @@ fn map_rise_item_to_block_with_id(
 
     let mut source_raw_html = if family == "html" && variant == "inline" {
         extract_rise_inline_html(&item_entries)
+    } else if let Some((_, html)) = external_embed {
+        Some(html)
     } else if family == "chart" && variant == "line" {
         build_rise_line_chart_html(item).or_else(|| {
             Some(build_structured_html_fallback(
@@ -1635,6 +1713,9 @@ fn map_rise_item_to_block_with_id(
         // Rise stores button descriptions both in the generic block HTML and on
         // each item. PAIDEIA keeps one optional global introduction plus one
         // description per link, so the generic duplicate must not be imported.
+        None
+    } else if native_type == "slides" && family == "gallery" {
+        // Each caption belongs to its own slide, not to a second global copy.
         None
     } else if native_type == "point-of-interest" {
         // Labeled Graphic panel contents belong exclusively to the native POI
@@ -1711,6 +1792,8 @@ fn map_rise_item_to_block_with_id(
     };
     let activity_items = if native_type == "flip-cards" {
         extract_flashcard_activity_items(&item_entries, available_assets)
+    } else if native_type == "slides" && family == "gallery" {
+        extract_rise_gallery_slides(&item_entries, available_assets)
     } else if native_type == "slides" {
         let force_center_layout =
             matches!((family, variant), ("interactive-fullscreen", "process"));
@@ -3969,6 +4052,34 @@ fn default_situational_dialogue_character() -> SituationalDialogueCharacter {
     }
 }
 
+fn extract_rise_gallery_slides(items: &[Value], available_assets: &[String]) -> Vec<ActivityItem> {
+    let entries = items.iter().map(|item| {
+        let mut entry = item.clone();
+        // Gallery entries are ordinary slides. Process intro/summary markers
+        // must neither remove an image nor reorder the source gallery.
+        entry["type"] = Value::String("step".to_string());
+        let mut fragments = Vec::new();
+        for field in ["paragraph", "description", "caption"] {
+            if let Some(html) = extract_html_field(item, &[field]).filter(|html| has_meaningful_html(html)) {
+                if !fragments.contains(&html) {
+                    fragments.push(html);
+                }
+            }
+        }
+        entry["description"] = Value::String(fragments.join("\n"));
+        entry
+    }).collect::<Vec<_>>();
+    let mut slides = extract_slides_activity_items(&entries, available_assets, true);
+    for (slide, source) in slides.iter_mut().zip(items) {
+        slide.media_layout = Some("image-center".to_string());
+        slide.image_size = Some("large".to_string());
+        slide.image_accessibility = explicit_rise_item_image(source)
+            .and_then(extract_image_accessibility)
+            .or_else(|| extract_image_accessibility(source));
+    }
+    slides
+}
+
 fn extract_slides_activity_items(
     items: &[Value],
     available_assets: &[String],
@@ -5474,7 +5585,7 @@ fn extract_rise_text_variant_html(items: &[Value], variant: &str) -> Option<Stri
         };
 
         match variant {
-            "paragraph" => append_field("paragraph"),
+            "paragraph" | "table" => append_field("paragraph"),
             "heading" => append_field("heading"),
             "subheading" => {
                 if item.get("subheading").and_then(Value::as_str).is_some() {
@@ -5499,7 +5610,31 @@ fn extract_rise_text_variant_html(items: &[Value], variant: &str) -> Option<Stri
         }
     }
 
-    (!fragments.is_empty()).then(|| fragments.join("\n"))
+    (!fragments.is_empty()).then(|| {
+        let html = fragments.join("\n");
+        if variant == "table" { normalize_rise_table_html(&html) } else { html }
+    })
+}
+
+fn normalize_rise_table_html(html: &str) -> String {
+    let tables = Regex::new(r"(?is)<table\b([^>]*)>").expect("table tag regex");
+    let classes = Regex::new(r#"(?is)\bclass\s*=\s*["']([^"']*)["']"#).expect("table class regex");
+    let html = html.replace("rise-table-wrap", "paideia-rich-table-wrapper");
+    tables.replace_all(&html, |captures: &regex::Captures| {
+        let attributes = &captures[1];
+        if attributes.contains("data-paideia-rich-table") {
+            return captures[0].to_string();
+        }
+        let native_classes = "paideia-rich-table paideia-rich-table--simple";
+        let attributes = if classes.is_match(attributes) {
+            classes.replace(attributes, |class: &regex::Captures| {
+                format!("class=\"{} {}\"", &class[1], native_classes)
+            }).into_owned()
+        } else {
+            format!("{attributes} class=\"{native_classes}\"")
+        };
+        format!("<table{attributes} data-paideia-rich-table=\"true\" data-paideia-table-border-mode=\"grid\" data-paideia-table-border-width=\"1\">")
+    }).into_owned()
 }
 
 fn extract_rise_heading_html_without_placeholder(items: &[Value]) -> Option<String> {
@@ -5544,6 +5679,27 @@ fn extract_rise_text_overlay_html(items: &[Value]) -> Option<String> {
         .filter(|value| has_meaningful_html(value))
         .collect::<Vec<_>>();
     (!fragments.is_empty()).then(|| fragments.join("\n"))
+}
+
+fn extract_rise_external_embed(items: &[Value]) -> Option<(String, String)> {
+    // A single Rise embed becomes one HTML activity. Do not silently discard
+    // additional entries or reinterpret arbitrary source HTML/scripts.
+    if items.len() != 1 { return None; }
+    let embed = items[0].pointer("/media/embed")?;
+    let source = embed.get("src")?.as_str()?.trim();
+    if source.chars().any(|c| c.is_control() || c.is_whitespace()) { return None; }
+    let source = if source.starts_with("//") { format!("https:{source}") } else { source.to_string() };
+    let url = tauri::Url::parse(&source).ok()?;
+    if url.scheme() != "https" || url.host_str().is_none()
+        || !url.username().is_empty() || url.password().is_some() { return None; }
+    let title = embed.get("title").and_then(value_to_html_string)
+        .map(|text| strip_html(&text)).filter(|text| !text.trim().is_empty())
+        .unwrap_or_else(|| "Contenu externe".to_string());
+    let html = format!(
+        r#"<div style="position:relative;width:100%;aspect-ratio:16/9"><iframe src="{}" title="{}" style="position:absolute;inset:0;width:100%;height:100%;border:0" allow="encrypted-media;fullscreen;picture-in-picture" allowfullscreen></iframe></div>"#,
+        escape_html_attribute(&source), escape_html_attribute(&title)
+    );
+    Some((title, html))
 }
 
 fn extract_rise_inline_html(items: &[Value]) -> Option<String> {
@@ -7254,6 +7410,194 @@ mod tests {
     use std::io::Write;
     use zip::write::SimpleFileOptions;
     use zip::{CompressionMethod, ZipWriter};
+
+    #[test]
+    fn rise_localization_resolves_nested_text_media_and_preserves_unicode() {
+        let payload = serde_json::json!({
+            "course": {"title": {"l10nId": "title"}, "lessons": [{
+                "title": {"l10nId": "chapter"}, "items": [{"media": {"l10nId": "media"},
+                    "items": [{"paragraph": {"l10nId": "text"}}]}]
+            }]},
+            "l10n": {"defaultLocale": "fr-fr", "translations": {"en-us": {
+                "title": "Cours français", "chapter": "Chapitre français",
+                "text": "<p>🩺 Congé <strong>maladie</strong> ✔️ ❌</p>",
+                "media": {"image": {"crushedKey": "image%20fr.png"}}
+            }}}
+        });
+        let resolved = resolve_rise_localized_course(payload, None).unwrap();
+        assert_eq!(resolved["course"]["title"], "Cours français");
+        assert_eq!(resolved.pointer("/course/lessons/0/items/0/media/image/crushedKey").unwrap(), "image%20fr.png");
+        assert_eq!(resolved.pointer("/course/lessons/0/items/0/items/0/paragraph").unwrap(), "<p>🩺 Congé <strong>maladie</strong> ✔️ ❌</p>");
+    }
+
+    #[test]
+    fn rise_localization_preserves_legacy_payload_and_requires_explicit_multilingual_choice() {
+        let legacy = serde_json::json!({"course": {"title": "Ancien cours", "lessons": []}});
+        assert_eq!(resolve_rise_localized_course(legacy.clone(), None).unwrap(), legacy);
+        let bilingual = serde_json::json!({"course": {"title": {"l10nId": "title"}},
+            "l10n": {"translations": {"fr-fr": {"title": "Français"}, "en-us": {"title": "English"}}}});
+        assert!(resolve_rise_localized_course(bilingual.clone(), None).unwrap_err().contains("Choisissez"));
+        assert_eq!(resolve_rise_localized_course(bilingual.clone(), Some("fr-fr")).unwrap()["course"]["title"], "Français");
+        assert_eq!(resolve_rise_localized_course(bilingual.clone(), Some("en-us")).unwrap()["course"]["title"], "English");
+        assert!(resolve_rise_localized_course(bilingual, Some("de-de")).is_err());
+    }
+
+    #[test]
+    fn rise_localization_rejects_missing_and_cyclic_references() {
+        let payload = serde_json::json!({"course": {"title": {"l10nId": "title"}},
+            "l10n": {"translations": {"en-us": {"title": {"l10nId": "missing"}}}}});
+        assert!(resolve_rise_localized_course(payload.clone(), None).unwrap_err().contains("missing"));
+        let mut cyclic = payload;
+        cyclic["l10n"]["translations"]["en-us"]["title"]["l10nId"] = Value::String("title".into());
+        assert!(resolve_rise_localized_course(cyclic, None).unwrap_err().contains("cyclique"));
+    }
+
+    #[test]
+    fn rematches_rise_external_embed_to_html_without_fetching_or_rewriting_the_provider() {
+        let item = serde_json::json!({"family":"multimedia", "variant":"embed", "type":"multimedia",
+            "items":[{"media":{"embed":{"src":"//cdn.embedly.com/widgets/media.html?src=https%3A%2F%2Fwww.youtube.com%2Fembed%2Fexample&schema=youtube",
+                "title":"Vidéo & exemple <test>", "embedType":"video"}}}]});
+        let mapped = map_rise_item_to_block(&item, 1, 1, &[]);
+        assert_eq!(mapped.block.block_type, "html-custom");
+        assert_eq!(mapped.mapping_quality, "approximate");
+        let html = mapped.block.content_html.as_deref().unwrap();
+        assert!(html.contains("src=\"https://cdn.embedly.com/widgets/media.html?src="));
+        assert!(html.contains("&amp;schema=youtube"));
+        assert!(html.contains("title=\"Vidéo &amp; exemple"));
+        assert!(!html.contains("<test>"));
+        assert!(!html.contains("<script"));
+        assert!(mapped.block.content_html.as_deref().unwrap().contains("<iframe"));
+        for source in ["javascript:alert(1)", "data:text/html,test", "file:///private.html", "http://example.org/", "https://user:password@example.org/", "https://example.org/a\nb"] {
+            let mut invalid = item.clone();
+            invalid["items"][0]["media"]["embed"]["src"] = Value::String(source.to_string());
+            assert_eq!(map_rise_item_to_block(&invalid, 1, 1, &[]).mapping_quality, "unsupported", "{source}");
+        }
+        let mut multiple = item;
+        let second = multiple["items"][0].clone();
+        multiple["items"].as_array_mut().unwrap().push(second);
+        assert_eq!(map_rise_item_to_block(&multiple, 1, 1, &[]).mapping_quality, "unsupported");
+    }
+
+    #[test]
+    fn rematches_rise_table_to_editable_text_without_losing_structure() {
+        let table = r#"<div class="rise-table-wrap"><table class="block-text__table" style="width:100%"><caption>Légende</caption><tbody><tr><th scope="col" colspan="2">En-tête</th></tr><tr><td rowspan="2"><p><strong>Cellule</strong> ✔️</p></td><td><p>Valeur</p></td></tr><tr><td>Suite</td></tr></tbody></table></div>"#;
+        let item = serde_json::json!({"family":"text", "variant":"table", "type":"text",
+            "items":[{"paragraph":table}]});
+        let mapped = map_rise_item_to_block(&item, 1, 1, &[]);
+        assert_eq!(mapped.block.block_type, "rich-text");
+        assert_eq!(mapped.mapping_quality, "exact");
+        assert!(mapped.html_artifact.is_none());
+        let html = mapped.block.content_html.unwrap();
+        for expected in ["paideia-rich-table-wrapper", "data-paideia-rich-table=\"true\"",
+            "scope=\"col\"", "colspan=\"2\"", "rowspan=\"2\"", "<caption>Légende</caption>",
+            "<strong>Cellule</strong> ✔️", "width:100%"] {
+            assert!(html.contains(expected), "lost table property: {expected}");
+        }
+        assert_eq!(normalize_rise_table_html(&html), html);
+    }
+
+    #[test]
+    fn rematches_image_gallery_to_slides_in_source_order_with_captions_and_alt_text() {
+        let item = serde_json::json!({"family":"gallery", "variant":"centered", "type":"image",
+            "items":[
+                {"id":"first", "type":"summary", "title":"Premier", "caption":"<p>Légende A</p>",
+                    "paragraph":"<p>Explication A</p>", "media":{"image":{"crushedKey":"first.gif", "altText":"Animation A"}}},
+                {"id":"second", "type":"intro", "title":"Second", "caption":"<p>Légende B</p>",
+                    "paragraph":"<p>Légende B</p>", "media":{"image":{"crushedKey":"second.jpg", "altText":"Image B"}}}
+            ]});
+        let assets = vec!["first.gif".to_string(), "second.jpg".to_string()];
+        let mapped = map_rise_item_to_block(&item, 1, 1, &assets);
+        assert_eq!(mapped.block.block_type, "slides");
+        assert_eq!(mapped.mapping_quality, "approximate");
+        assert!(mapped.block.content_html.is_none());
+        assert!(mapped.html_artifact.is_none());
+        let slides = &mapped.block.activity_items;
+        assert_eq!(slides.len(), 2);
+        assert_eq!(slides[0].id, "first");
+        assert_eq!(slides[1].id, "second");
+        assert_eq!(slides[0].asset_refs, vec!["images/scorm/first.gif"]);
+        assert_eq!(slides[1].asset_refs, vec!["images/scorm/second.jpg"]);
+        assert!(slides[0].content_html.contains("Légende A"));
+        assert!(slides[0].content_html.contains("Explication A"));
+        assert_eq!(slides[1].content_html.matches("Légende B").count(), 1);
+        assert_eq!(slides[0].image_accessibility.as_ref().unwrap().alt_text, "Animation A");
+        assert!(slides.iter().all(|slide| slide.kind.as_deref() == Some("step")
+            && slide.media_layout.as_deref() == Some("image-center")
+            && slide.image_size.as_deref() == Some("large")));
+        let mut unknown = item;
+        unknown["variant"] = Value::String("unknown-gallery".into());
+        assert_eq!(map_rise_item_to_block(&unknown, 1, 1, &assets).mapping_quality, "unsupported");
+    }
+
+    /// Opt-in end-to-end regression against the private source ZIP. No course
+    /// content or personal filesystem path is embedded in the repository.
+    #[test]
+    #[ignore = "requires PAIDEIA_RISE_LOCALIZED_ZIP and PAIDEIA_RISE_TEST_DESTINATION"]
+    fn imports_real_localized_rise_zip_and_reloads_saved_project() {
+        let source = std::env::var("PAIDEIA_RISE_LOCALIZED_ZIP").expect("source ZIP");
+        let destination = std::env::var("PAIDEIA_RISE_TEST_DESTINATION").expect("isolated destination");
+        let result = import_scorm_zip_with_details(&source, &destination).expect("complete ZIP import");
+        assert!(!result.is_paideia_roundtrip);
+        let project = crate::repository::load_project_from_path(&result.project_root.to_string_lossy()).expect("reload saved course");
+        let chapters = &project.course.modules[0].chapters;
+        assert_eq!(chapters.len(), 3);
+        assert_eq!(chapters[0].title, "CONTRIBUTIONS ET COTISATIONS");
+        assert_eq!(chapters[1].title, "LES ÉLÉMENTS VARIABLES");
+        assert_eq!(chapters[2].title, "FIN DU MODULE");
+        let blocks: Vec<_> = chapters.iter().flat_map(|c| &c.pages).flat_map(|p| &p.blocks).collect();
+        assert_eq!(blocks.len(), 45);
+        let accordions: Vec<_> = blocks.iter().filter(|b| b.block_type == "accordion").collect();
+        assert_eq!(accordions.len(), 2);
+        for accordion in accordions {
+            assert_eq!(accordion.activity_items.len(), 2);
+            assert!(accordion.activity_items.iter().all(|i| !i.title.is_empty() && has_meaningful_html(&i.content_html)));
+        }
+        let saved = serde_json::to_string(&project).unwrap();
+        for text in ["🩺", "🧬", "🩹", "✔️", "❌", "6.8%", "2,4%"] {
+            assert!(saved.contains(text), "missing imported content: {text}");
+        }
+        let poi: Vec<_> = blocks.iter().filter(|b| b.block_type == "point-of-interest").collect();
+        assert_eq!(poi.len(), 9);
+        for block in poi {
+            assert!(block.point_of_interest_markers.is_empty());
+            assert!(!block.asset_refs.is_empty());
+        }
+        for block in &blocks {
+            for asset in &block.asset_refs {
+                assert!(result.project_root.join("assets").join(asset).is_file(), "missing imported asset: {asset}");
+            }
+        }
+        assert!(!saved.contains("l10nId"));
+        let tables: Vec<_> = blocks.iter().filter(|b| b.variant.as_deref() == Some("table")).collect();
+        assert_eq!(tables.len(), 2);
+        assert!(tables.iter().all(|b| b.block_type == "rich-text"
+            && b.content_html.as_deref().unwrap_or_default().contains("data-paideia-rich-table=\"true\"")));
+        let gallery = blocks.iter().find(|b| b.family.as_deref() == Some("gallery")).unwrap();
+        assert_eq!(gallery.block_type, "slides");
+        assert_eq!(gallery.activity_items.len(), 2);
+        assert!(gallery.activity_items[1].asset_refs[0].ends_with(".gif"));
+        for slide in &gallery.activity_items {
+            for asset in &slide.asset_refs {
+                assert!(result.project_root.join("assets").join(asset).is_file());
+            }
+        }
+        let external_video = blocks.iter().find(|b| b.family.as_deref() == Some("multimedia")
+            && b.variant.as_deref() == Some("embed")).unwrap();
+        assert_eq!(external_video.block_type, "html-custom");
+        assert!(external_video.content_html.as_deref().unwrap().contains("https://cdn.embedly.com/widgets/media.html?src="));
+        assert!(blocks.iter().any(|b| b.content_html.as_deref().unwrap_or_default().contains("view.genially.com")));
+        if let Ok(archive_path) = std::env::var("PAIDEIA_RISE_TEST_ARCHIVE") {
+            let archive_path = PathBuf::from(archive_path);
+            assert!(!archive_path.exists(), "refuse to overwrite a review archive");
+            crate::commands::zip_directory_to_file(&result.project_root, &archive_path).expect("native PAIDEIA export");
+            let restored_root = PathBuf::from(&destination).join(format!("archive-verification-{}", Utc::now().timestamp_nanos_opt().unwrap()));
+            crate::commands::extract_paideia_archive_to(&fs::read(&archive_path).unwrap(), &restored_root).expect("production integrity check and extraction");
+            let restored = crate::repository::load_project_from_path(&restored_root.to_string_lossy()).expect("reload exported archive");
+            assert_eq!(serde_json::to_value(&restored.course).unwrap(), serde_json::to_value(&project.course).unwrap());
+            println!("Verified PAIDEIA archive: {}", archive_path.display());
+        }
+        println!("Imported project for manual review: {}", result.project_root.display());
+    }
 
     #[test]
     fn import_report_names_missing_video_even_when_poster_exists() {
