@@ -2,6 +2,7 @@
 
 ## 1.1.26340 - 6 décembre 2026
 
+- Correction de l’import des vidéos volumineuses dans les panneaux de l’activité Points d’intérêt.
 - Correction de l’ouverture des fenêtres d’optimisation vidéo et de sous-titres dans l’activité Points d’intérêt.
 - Correction des commandes d’alignement et de retrait du texte dans l’activité Citation.
 - Flou plus efficace jusqu’aux bords et aux coins des images ; outils d’annotation et de flou désormais disponibles dans l’activité Image.
