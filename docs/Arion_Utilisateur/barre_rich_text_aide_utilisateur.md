@@ -1,4 +1,4 @@
-<!-- arion:meta {"title":"Barre Rich Text","aliases":["Rich Text","RichBar","mise en forme du texte","formatage du texte"],"sections":{"Barre Rich Text":{"aliases":[],"keywords":[]},"Mise en forme courante":{"aliases":[],"keywords":[]},"Sélection et portée":{"aliases":[],"keywords":[]},"Commandes du tableau":{"aliases":["tableau","cellules"],"keywords":["scinder","fusionner","Mixte","32 lignes","32 colonnes"]},"Conseils":{"aliases":[],"keywords":[]}}} -->
+<!-- arion:meta {"title":"Barre Rich Text","aliases":["Rich Text","RichBar","mise en forme du texte","formatage du texte"],"sections":{"Barre Rich Text":{"aliases":[],"keywords":[]},"Mise en forme courante":{"aliases":["taille de police"],"keywords":["taille","police","texte"]},"Sélection et portée":{"aliases":[],"keywords":[]},"Commandes du tableau":{"aliases":["tableau","cellules"],"keywords":["scinder","fusionner","Mixte","32 lignes","32 colonnes"]},"Conseils":{"aliases":[],"keywords":[]}}} -->
 
 # Barre Rich Text
 

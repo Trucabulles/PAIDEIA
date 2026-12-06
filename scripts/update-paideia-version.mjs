@@ -239,7 +239,9 @@ await updateFile("src-tauri/src/commands.rs", (source) => {
 });
 
 await updateOptionalFile("README.md", (source) =>
-  replaceRequired(source, /(Product version:\s*`)[^`]+(`\.)/, `$1${version}$2`, "README product version")
+  source.includes("Product version:")
+    ? replaceRequired(source, /(Product version:\s*`)[^`]+(`\.)/, `$1${version}$2`, "README product version")
+    : source
 );
 
 await updateOptionalFile("paideia.md", (source) =>

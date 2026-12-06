@@ -665,17 +665,17 @@ export function InlineBlockEditor({
         onClick={() => editActivityItemImageAlt(item.id, face)}
       />
     );
-    const blockImageAnnotationSourceRef = selectedBlock.type === "image-text"
+    const blockImageAnnotationSourceRef = selectedBlock.type === "image-text" || selectedBlock.type === "image"
       ? blockImageAnnotationSourceRefs[selectedBlock.id] || editorImageAssetRef
       : null;
     const blockImageAnnotationSource = buildAssetUrl(currentProjectPath, blockImageAnnotationSourceRef);
     const blockImageAnnotationEditor =
-      selectedBlock.type === "image-text" &&
+      (selectedBlock.type === "image-text" || selectedBlock.type === "image") &&
       activeBlockImageAnnotationId === selectedBlock.id &&
       blockImageAnnotationSourceRef &&
       blockImageAnnotationSource ? (
         <NativeImageAnnotationTool
-          imageAlt={selectedBlock.title || "Image et texte"}
+          imageAlt={blockForm.imageAccessibility?.altText || selectedBlock.title || t("activity.image", undefined, "Image")}
           imageSrc={blockImageAnnotationSource}
           onApply={applyBlockImageAnnotation}
           onApplyEnd={() => setIsAnnotationCommitRunning(false)}
@@ -698,7 +698,7 @@ export function InlineBlockEditor({
         accept={getAssetPickerAccept("image")}
         annotationActive={activeBlockImageAnnotationId === selectedBlock.id}
         annotationEditor={blockImageAnnotationEditor}
-        annotationIcon={selectedBlock.type === "image-text" ? <NativeImageAnnotationAccessIcon /> : undefined}
+        annotationIcon={selectedBlock.type === "image-text" || selectedBlock.type === "image" ? <NativeImageAnnotationAccessIcon /> : undefined}
         crop={draftImageCrop}
         cropIcon={<CropIcon />}
         cropPreviewActive={cropPreviewActive}
@@ -714,7 +714,7 @@ export function InlineBlockEditor({
         showLayoutSelector={selectedBlock.type !== "image"}
         showSizeForCenteredLayout={["quote", "image-text"].includes(selectedBlock.type)}
         onApplyCrop={applyImageCrop}
-        onToggleAnnotation={selectedBlock.type === "image-text" ? () => void toggleBlockImageAnnotation() : undefined}
+        onToggleAnnotation={selectedBlock.type === "image-text" || selectedBlock.type === "image" ? () => void toggleBlockImageAnnotation() : undefined}
         onCancelCrop={cancelImageCrop}
         onCropChange={setDraftImageCrop}
         onImageRoundedChange={(imageRounded) =>

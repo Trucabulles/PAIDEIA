@@ -1,4 +1,4 @@
-<!-- arion:meta {"sections":{"Image":{"aliases":["illustration","photo"],"keywords":["image","description alternative","recadrage"]},"Activité Image":{"aliases":[],"keywords":[]},"Configuration":{"aliases":[],"keywords":[]},"Vérification":{"aliases":[],"keywords":[]}}} -->
+<!-- arion:meta {"sections":{"Image":{"aliases":["illustration","photo"],"keywords":["image","description alternative","recadrage","annotation","flou"]},"Activité Image":{"aliases":[],"keywords":[]},"Configuration":{"aliases":["taille de l’image"],"keywords":["taille","image","largeur","hauteur","annoter","flouter"]},"Vérification":{"aliases":[],"keywords":[]}}} -->
 
 # Activité Image
 
@@ -10,6 +10,12 @@ et les réglages d’affichage disponibles.
 Sélectionnez l’image, renseignez sa description alternative et choisissez sa
 largeur, sa hauteur ou son recadrage lorsque ces réglages sont proposés.
 Marquez-la comme décorative si elle n’apporte aucune information pédagogique.
+
+Le bouton d’annotation ouvre les outils de dessin et de flou. Après application,
+le rendu annoté devient l’image affichée dans la leçon. Vous pouvez rouvrir
+l’annotation pour la modifier. Remplacer ou retirer l’image efface son état
+d’annotation ; un recadrage d’image annotée demande une confirmation avant de
+supprimer cet état.
 
 L’image est copiée dans le projet ; le fichier original reste inchangé.
 

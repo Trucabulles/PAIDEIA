@@ -201,6 +201,18 @@ export const DESIGNER_HELP_SUGGESTIONS: DesignerActionSuggestion[] = buildDesign
 export function suggestDesignerHelp(value: string, limit = 6, translate?: DesignerHelpTranslation) {
   if (isDesignerHelpRequest(value)) return [];
   value = designerHelpSubject(value) ?? value;
+  if (normalize(value) === "taille") {
+    return [
+      { id: "barre-rich-text-2", command: "Aide : taille de la police" },
+      { id: "activite-image-2", command: "Aide : taille de l’image" },
+      { id: "parametres-de-la-lecon-et-bandeau-3", command: "Aide : taille du bandeau" }
+    ].slice(0, limit).map(({ id, command }) => ({
+      id: `documentation:${id}`,
+      command,
+      searchTerms: findDesignerDocumentationById(id)?.content ?? "",
+      concepts: ["activity" as const]
+    }));
+  }
   const exactActivity = findExactDesignerActivity(value);
   if (exactActivity) {
     const documentation = findExactActivityDocumentation(exactActivity);

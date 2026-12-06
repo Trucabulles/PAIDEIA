@@ -250,7 +250,7 @@ export function PointOfInterestMarkerMediaEditor({
         </div>,
         document.body
       ) : null}
-      {generatorOpen && media?.type === "video" ? (
+      {generatorOpen && media?.type === "video" ? createPortal(<div className={styles.markerMediaNestedDialog}>
         <SubtitleGenerationDialog
           assetRef={media.optimizedAssetRef || media.assetRef}
           blockId={blockId}
@@ -263,8 +263,8 @@ export function PointOfInterestMarkerMediaEditor({
           }}
           projectPath={projectPath}
         />
-      ) : null}
-      {subtitleEditorOpen && generatedSubtitleDraft && media?.type === "video" ? (
+      </div>, document.body) : null}
+      {subtitleEditorOpen && generatedSubtitleDraft && media?.type === "video" ? createPortal(<div className={styles.markerMediaNestedDialog}>
         <VttSubtitleEditor
           fileName={generatedSubtitleDraft.fileName}
           initialVttContent={generatedSubtitleDraft.content}
@@ -282,8 +282,8 @@ export function PointOfInterestMarkerMediaEditor({
             : generatedSubtitleDraft.language}
           videoSrc={resolveAssetUrl(media.optimizedAssetRef || media.assetRef) ?? ""}
         />
-      ) : null}
-      {optimizerOpen && media?.type === "video" && optimizationAnalysis ? (
+      </div>, document.body) : null}
+      {optimizerOpen && media?.type === "video" && optimizationAnalysis ? createPortal(<div className={styles.markerMediaNestedDialog}>
         <VideoOptimizationDialog
           analysis={optimizationAnalysis}
           assetRef={media.optimizedAssetRef || media.assetRef}
@@ -301,7 +301,7 @@ export function PointOfInterestMarkerMediaEditor({
           }}
           projectPath={projectPath}
         />
-      ) : null}
+      </div>, document.body) : null}
     </section>
   );
 }

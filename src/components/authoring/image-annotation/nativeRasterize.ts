@@ -184,25 +184,20 @@ function drawPaddedImageSource(
   height: number,
   padding: number
 ) {
+  if (width <= 0 || height <= 0) return;
   const sourceWidth = image.naturalWidth || image.width || width;
   const sourceHeight = image.naturalHeight || image.height || height;
-  const lastX = Math.max(0, sourceWidth - 1);
-  const lastY = Math.max(0, sourceHeight - 1);
-
-  context.drawImage(image, 0, 0, sourceWidth, sourceHeight, padding, padding, width, height);
-
-  if (padding <= 0) {
-    return;
+  const horizontalTiles = Math.ceil(padding / width);
+  const verticalTiles = Math.ceil(padding / height);
+  for (let tileY = -verticalTiles; tileY <= verticalTiles; tileY += 1) {
+    for (let tileX = -horizontalTiles; tileX <= horizontalTiles; tileX += 1) {
+      context.save();
+      context.translate(padding + tileX * width + (tileX % 2 ? width : 0), padding + tileY * height + (tileY % 2 ? height : 0));
+      context.scale(tileX % 2 ? -1 : 1, tileY % 2 ? -1 : 1);
+      context.drawImage(image, 0, 0, sourceWidth, sourceHeight, 0, 0, width, height);
+      context.restore();
+    }
   }
-
-  context.drawImage(image, 0, 0, 1, sourceHeight, 0, padding, padding, height);
-  context.drawImage(image, lastX, 0, 1, sourceHeight, padding + width, padding, padding, height);
-  context.drawImage(image, 0, 0, sourceWidth, 1, padding, 0, width, padding);
-  context.drawImage(image, 0, lastY, sourceWidth, 1, padding, padding + height, width, padding);
-  context.drawImage(image, 0, 0, 1, 1, 0, 0, padding, padding);
-  context.drawImage(image, lastX, 0, 1, 1, padding + width, 0, padding, padding);
-  context.drawImage(image, 0, lastY, 1, 1, 0, padding + height, padding, padding);
-  context.drawImage(image, lastX, lastY, 1, 1, padding + width, padding + height, padding, padding);
 }
 
 function drawBitmapBlur(

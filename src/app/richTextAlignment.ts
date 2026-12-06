@@ -24,6 +24,14 @@ function rangeTouchesElement(range: Range, element: HTMLElement) {
   }
 }
 
+/** Give root-level text a paragraph owner before paragraph commands run. */
+export function ensureRichTextRootBlock(editor: HTMLElement) {
+  if (editor.querySelector(RICH_TEXT_ALIGNMENT_BLOCK_SELECTOR)) return;
+  const block = editor.ownerDocument.createElement("div");
+  while (editor.firstChild) block.appendChild(editor.firstChild);
+  editor.appendChild(block);
+}
+
 /**
  * Alignment belongs to paragraph-like blocks. Office and browser clipboard
  * HTML can also put `text-align` on inline spans/strong tags. Those competing
@@ -53,6 +61,8 @@ export function applyRichTextAlignment(
   alignment: RichTextAlignment,
 ) {
   if (!editor.contains(range.startContainer) || !editor.contains(range.endContainer)) return false;
+
+  ensureRichTextRootBlock(editor);
 
   const blocks = Array.from(editor.querySelectorAll<HTMLElement>(RICH_TEXT_ALIGNMENT_BLOCK_SELECTOR))
     .filter((element) => rangeTouchesElement(range, element))

@@ -1,5 +1,15 @@
 # Changelog PAIDEIA
 
+## 1.1.26340 - 6 décembre 2026
+
+- Correction de l’ouverture des fenêtres d’optimisation vidéo et de sous-titres dans l’activité Points d’intérêt.
+- Correction des commandes d’alignement et de retrait du texte dans l’activité Citation.
+- Flou plus efficace jusqu’aux bords et aux coins des images ; outils d’annotation et de flou désormais disponibles dans l’activité Image.
+- Dans Chercher dans l’image, le nombre de points posés par l’apprenant est limité au nombre de zones prévues.
+- Affichage plus rapide de l’indicateur de chargement lors de l’ajout d’un média.
+- Le mot-clé « taille » d’Arion propose désormais les réglages de police, d’image et de bandeau.
+- Correctifs divers.
+
 ## 1.1.26331 - 27 novembre 2026
 
 - Correctifs.

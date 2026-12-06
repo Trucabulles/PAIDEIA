@@ -403,6 +403,7 @@ import { paideiaArchiveFileName, sanitizeScormBatchFileStem, scormArchiveFileNam
 import { normalizePastedRichTextHtml, sanitizeRichTextHtml } from "./app/richTextSanitizer";
 import {
   applyRichTextAlignment,
+  ensureRichTextRootBlock,
   richTextAlignmentForCommand
 } from "./app/richTextAlignment";
 import {
@@ -2733,7 +2734,7 @@ export default function App() {
   const moduleDraft = "Module principal";
   const [chapterDraft, setChapterDraft] = useState("");
   const pageDraft = "Nouvelle page";
-  const snapshotVersion = "v1.1.26331";
+  const snapshotVersion = "v1.1.26340";
   const [importDestinationRoot, setImportDestinationRoot] = useState("");
   const [isLibraryRootReady, setIsLibraryRootReady] = useState(false);
   const [appLanguage, setAppLanguage] = useState<AppLanguage>(() => detectInitialAppLanguage());
@@ -12378,6 +12379,19 @@ export default function App() {
     resolver?.(assetRef);
   }
 
+  async function allowImportIndicatorToPaint() {
+    await new Promise<void>((resolve) => {
+      let completed = false;
+      const finish = () => {
+        if (completed) return;
+        completed = true;
+        resolve();
+      };
+      window.requestAnimationFrame(() => window.setTimeout(finish, 0));
+      window.setTimeout(finish, 100);
+    });
+  }
+
   async function chooseExistingDuplicateAsset(
     file: File,
     kind: "image" | "video" | "audio" | "document"
@@ -12399,14 +12413,6 @@ export default function App() {
     }
   }
 
-  async function chooseExistingDuplicateAssetFromPath(
-    sourcePath: string,
-    kind: "image" | "video" | "audio" | "document"
-  ): Promise<string | null> {
-    const duplicate = await inspectProjectAssetDuplicateFromPath(currentProjectPath, sourcePath);
-    return duplicate ? askDuplicateAssetChoice(duplicate, kind) : null;
-  }
-
   async function handleUploadSelectedBlockAsset(file: File, assetRole: "media" | "subtitle" | "subtitle-edit") {
     if (!selectedBlock) {
       return;
@@ -12418,10 +12424,9 @@ export default function App() {
         ? "video"
         : "image";
     if (assetRole === "media" && mediaKind === "image" && !await acceptActivityImageImport(file)) return;
-    const reuseAssetRef = assetRole === "media"
-      ? await chooseExistingDuplicateAsset(file, mediaKind)
-      : null;
-
+    const showImportProgress = assetRole === "media";
+    const importTitle = mediaKind === "video" ? t("media.loadingVideo")
+      : mediaKind === "audio" ? t("media.loadingAudio") : t("import.running");
     setEditorOriginalMedia((current) =>
       current?.blockId === selectedBlock.id
         ? current
@@ -12436,14 +12441,24 @@ export default function App() {
           }
     );
 
-    if (isVideoMediaUpload) {
+    if (showImportProgress) {
       setImportDialog({
         status: "running",
-        title: t("media.loadingVideo")
+        title: importTitle
       });
     }
 
     try {
+      if (showImportProgress) await allowImportIndicatorToPaint();
+      let reuseAssetRef: string | null = null;
+      if (assetRole === "media") {
+        const duplicate = await inspectProjectAssetDuplicate(currentProjectPath, file);
+        if (duplicate) {
+          if (showImportProgress) setImportDialog(null);
+          reuseAssetRef = await askDuplicateAssetChoice(duplicate, mediaKind);
+          if (showImportProgress) setImportDialog({ status: "running", title: importTitle });
+        }
+      }
       await runAction(`upload-${assetRole}`, async () => {
         const nextState = await uploadBlockAsset(currentProjectPath, selectedBlock.id, file, assetRole === "media" && mediaKind === "image" ? "image" : assetRole, reuseAssetRef);
         setWorkspaceState(nextState);
@@ -12452,7 +12467,7 @@ export default function App() {
             .flatMap((page) => page.blocks)
             .find((block) => block.id === selectedBlock.id);
           const uploadedAssetRefs = uploadedBlock?.assetRefs ?? [];
-          if (selectedBlock.type === "image-text") {
+          if (selectedBlock.type === "image-text" || selectedBlock.type === "image") {
             await discardBlockImageAnnotation(selectedBlock.id);
           }
           const clearedCrop = null;
@@ -12479,15 +12494,15 @@ export default function App() {
           setBlockForm((current) => ({ ...current, imageAccessibility: null }));
         }
       });
-      if (isVideoMediaUpload) {
+      if (showImportProgress) {
         setImportDialog(null);
       }
     } catch (error) {
-      if (isVideoMediaUpload) {
+      if (showImportProgress) {
         setImportDialog({
           status: "error",
           doneTitle: t("import.loadingInterrupted"),
-          message: error instanceof Error ? error.message : t("media.videoLoadFailed")
+          message: error instanceof Error ? error.message : t("import.failedMessage")
         });
         return;
       }
@@ -12702,7 +12717,7 @@ export default function App() {
       }
 
       const nextState = await uploadBlockAsset(currentProjectPath, selectedBlock.id, croppedFile, "media");
-      if (selectedBlock.type === "image-text") {
+      if (selectedBlock.type === "image-text" || selectedBlock.type === "image") {
         await discardBlockImageAnnotation(selectedBlock.id);
       }
       const nextBlock = flattenPages(nextState.project)
@@ -12798,7 +12813,7 @@ export default function App() {
         }));
       }
       setWorkspaceState(nextState);
-      if (selectedBlock.type === "image-text") {
+      if (selectedBlock.type === "image-text" || selectedBlock.type === "image") {
         await discardBlockImageAnnotation(selectedBlock.id);
       }
     });
@@ -12857,9 +12872,6 @@ export default function App() {
       throw new Error(t("image.importAllowedFormats"));
     }
 
-    const reuseAssetRef = kind === "subtitle"
-      ? null
-      : await chooseExistingDuplicateAsset(file, kind);
     setImportDialog({
       status: "running",
       title: kind === "video"
@@ -12870,6 +12882,16 @@ export default function App() {
     });
 
     try {
+      await allowImportIndicatorToPaint();
+      let reuseAssetRef: string | null = null;
+      if (kind !== "subtitle") {
+        const duplicate = await inspectProjectAssetDuplicate(currentProjectPath, file);
+        if (duplicate) {
+          setImportDialog(null);
+          reuseAssetRef = await askDuplicateAssetChoice(duplicate, kind);
+          setImportDialog({ status: "running", title: kind === "video" ? t("media.loadingVideo") : kind === "audio" ? t("media.loadingAudio") : t("import.running") });
+        }
+      }
       const assetRef = await stagePointOfInterestMarkerAsset(
         currentProjectPath,
         selectedBlock.id,
@@ -15165,6 +15187,9 @@ export default function App() {
       saveRichEditorSelection();
       restoreRichEditorSelectionAfterToolbarTick();
       return;
+    }
+    if (range && (command === "indent" || command === "outdent")) {
+      ensureRichTextRootBlock(editor);
     }
     if (range && (command === "insertUnorderedList" || command === "insertOrderedList")) {
       const listWasApplied = applyStrictListToSelectedBlocks(range, command);
@@ -20540,7 +20565,6 @@ export default function App() {
                   assetRefs,
                   mediaFileName,
                   imageCrop: null,
-                  imageAccessibility: null,
                   imageAnnotationStateRef: annotation.stateRef,
                   imageAnnotationSourceAssetRef: annotation.sourceAssetRef
                 } : block)
@@ -20644,7 +20668,7 @@ export default function App() {
   }
 
   async function toggleBlockImageAnnotation() {
-    if (!selectedBlock || selectedBlock.type !== "image-text") {
+    if (!selectedBlock || (selectedBlock.type !== "image-text" && selectedBlock.type !== "image")) {
       return;
     }
     setIsCropMode(false);
@@ -20673,7 +20697,7 @@ export default function App() {
       setBlockForm((current) => ({
         ...current,
         imageAnnotationStateRef: state ? `wip/annotations/${selectedBlock.id}/block-image.json` : null,
-        imageAnnotationSourceAssetRef: sourceAssetRef
+        imageAnnotationSourceAssetRef: state ? sourceAssetRef : null
       }));
       setActiveBlockImageAnnotationId(selectedBlock.id);
     } catch (error) {
@@ -20691,7 +20715,7 @@ export default function App() {
     document: NativeImageAnnotationDocument,
     renderedDataUrl?: string | null
   ) {
-    if (!selectedBlock || selectedBlock.id !== blockId || selectedBlock.type !== "image-text") {
+    if (!selectedBlock || selectedBlock.id !== blockId || (selectedBlock.type !== "image-text" && selectedBlock.type !== "image")) {
       return;
     }
 
@@ -20706,6 +20730,12 @@ export default function App() {
         { stateRef: null, sourceAssetRef: null }
       );
       setBlockImageAnnotationDocuments((current) => ({ ...current, [blockId]: document }));
+      setBlockImageAnnotationSourceRefs((current) => ({ ...current, [blockId]: sourceAssetRef }));
+      setBlockForm((current) => ({
+        ...current,
+        imageAnnotationStateRef: null,
+        imageAnnotationSourceAssetRef: null
+      }));
       return;
     }
 
@@ -20764,7 +20794,7 @@ export default function App() {
       cancelImageCrop();
       return;
     }
-    if (selectedBlock.type === "image-text") {
+    if (selectedBlock.type === "image-text" || selectedBlock.type === "image") {
       const cachedDocument = blockImageAnnotationDocuments[selectedBlock.id];
       const state = cachedDocument?.annotations.length
         ? { document: cachedDocument }
@@ -21719,10 +21749,17 @@ export default function App() {
             activityItems: selectedBlock.activityItems ?? []
           }
     );
-    const reuseAssetRef = await chooseExistingDuplicateAssetFromPath(sourcePath, "video");
     setImportDialog({ status: "running", title: t("media.loadingVideo") });
 
     try {
+      await allowImportIndicatorToPaint();
+      const duplicate = await inspectProjectAssetDuplicateFromPath(currentProjectPath, sourcePath);
+      let reuseAssetRef: string | null = null;
+      if (duplicate) {
+        setImportDialog(null);
+        reuseAssetRef = await askDuplicateAssetChoice(duplicate, "video");
+        setImportDialog({ status: "running", title: t("media.loadingVideo") });
+      }
       await runAction("upload-media", async () => {
         const nextState = await uploadVideoBlockAssetFromPath(currentProjectPath, selectedBlock.id, sourcePath, reuseAssetRef);
         setPendingBlockMediaDraft({ blockId: selectedBlock.id, mediaFileName: fileName, imageCrop: null });

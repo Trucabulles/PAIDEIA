@@ -317,6 +317,12 @@
   background: rgba(16, 39, 82, 0.34);
 }
 
+.markerMediaNestedDialog {
+  position: fixed;
+  z-index: 10001;
+  inset: 0;
+}
+
 .markerMediaDialog {
   position: relative;
   display: grid;

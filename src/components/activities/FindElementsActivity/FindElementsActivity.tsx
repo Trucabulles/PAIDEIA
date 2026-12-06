@@ -199,7 +199,9 @@ export function FindElementsActivity({
             onClick={(event) => {
               if (phase !== "playing" || draggedMarkerId || (event.target as HTMLElement).closest("button")) return;
               const point = relativePoint(event, event.currentTarget);
-              setMarkers((current) => [...current, { id: crypto.randomUUID?.() ?? `marker-${Date.now()}`, ...point, status: "pending" }]);
+              setMarkers((current) => current.length >= data.zones.length
+                ? current
+                : [...current, { id: crypto.randomUUID?.() ?? `marker-${Date.now()}`, ...point, status: "pending" }]);
             }}
             onPointerMove={(event) => {
               if (phase === "playing" && draggedMarkerId) updateMarkerPosition(draggedMarkerId, event);

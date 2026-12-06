@@ -375,6 +375,18 @@ try {
     assert.equal(paragraphs[0].style.textAlign, "left");
     assert.equal(paragraphs[1].style.textAlign, "center");
   });
+  await test("root-level citation text aligns before a list is created", () => {
+    const editor = freshEditor();
+    editor.innerHTML = "Une citation simple";
+    const caret = document.createRange();
+    caret.setStart(editor.firstChild, 4);
+    caret.collapse(true);
+    assert.equal(richTextAlignment.applyRichTextAlignment(editor, caret, "center"), true);
+    assert.equal(editor.children.length, 1);
+    assert.equal(editor.firstElementChild.tagName, "DIV");
+    assert.equal(editor.firstElementChild.textContent, "Une citation simple");
+    assert.equal(editor.firstElementChild.style.textAlign, "center");
+  });
   await test("multi-paragraph text color preserves every paragraph boundary", () => {
     const editor = freshEditor();
     editor.innerHTML = '<p><span>Première phrase.</span></p><p><br></p><p><span>Deuxième phrase.</span></p>';

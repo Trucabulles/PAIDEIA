@@ -497,13 +497,21 @@
       "id": "activite-image-2",
       "title": "Configuration",
       "aliases": [
-        "Activité Image"
+        "Activité Image",
+        "taille de l’image"
       ],
-      "keywords": [],
+      "keywords": [
+        "taille",
+        "image",
+        "largeur",
+        "hauteur",
+        "annoter",
+        "flouter"
+      ],
       "activities": [],
       "groupId": "activite-image",
-      "content": "Sélectionnez l’image, renseignez sa description alternative et choisissez sa\nlargeur, sa hauteur ou son recadrage lorsque ces réglages sont proposés.\nMarquez-la comme décorative si elle n’apporte aucune information pédagogique.\n\nL’image est copiée dans le projet ; le fichier original reste inchangé.",
-      "markdown": "Sélectionnez l’image, renseignez sa description alternative et choisissez sa\r\nlargeur, sa hauteur ou son recadrage lorsque ces réglages sont proposés.\r\nMarquez-la comme décorative si elle n’apporte aucune information pédagogique.\r\n\r\nL’image est copiée dans le projet ; le fichier original reste inchangé."
+      "content": "Sélectionnez l’image, renseignez sa description alternative et choisissez sa\nlargeur, sa hauteur ou son recadrage lorsque ces réglages sont proposés.\nMarquez-la comme décorative si elle n’apporte aucune information pédagogique.\n\nLe bouton d’annotation ouvre les outils de dessin et de flou. Après application,\nle rendu annoté devient l’image affichée dans la leçon. Vous pouvez rouvrir\nl’annotation pour la modifier. Remplacer ou retirer l’image efface son état\nd’annotation ; un recadrage d’image annotée demande une confirmation avant de\nsupprimer cet état.\n\nL’image est copiée dans le projet ; le fichier original reste inchangé.",
+      "markdown": "Sélectionnez l’image, renseignez sa description alternative et choisissez sa\r\nlargeur, sa hauteur ou son recadrage lorsque ces réglages sont proposés.\r\nMarquez-la comme décorative si elle n’apporte aucune information pédagogique.\r\n\r\nLe bouton d’annotation ouvre les outils de dessin et de flou. Après application,\r\nle rendu annoté devient l’image affichée dans la leçon. Vous pouvez rouvrir\r\nl’annotation pour la modifier. Remplacer ou retirer l’image efface son état\r\nd’annotation ; un recadrage d’image annotée demande une confirmation avant de\r\nsupprimer cet état.\r\n\r\nL’image est copiée dans le projet ; le fichier original reste inchangé."
     },
     {
       "id": "activite-image-3",
@@ -1758,9 +1766,14 @@
         "Rich Text",
         "RichBar",
         "mise en forme du texte",
-        "formatage du texte"
+        "formatage du texte",
+        "taille de police"
       ],
-      "keywords": [],
+      "keywords": [
+        "taille",
+        "police",
+        "texte"
+      ],
       "activities": [],
       "groupId": "barre-rich-text",
       "content": "Selon le champ, la barre permet notamment de choisir :\n\n- le type de paragraphe ou un niveau de titre ;\n- la police et la taille ;\n- l’alignement et l’interligne ;\n- une liste à puces ou numérotée ;\n- le retrait ;\n- le gras, l’italique, le soulignement et le barré ;\n- la couleur du texte et le surlignage ;\n- un lien, une image ou un tableau lorsque le champ l’autorise.\n\nLes commandes visibles dépendent du champ édité. Un titre, une consigne, une cellule de tableau ou un texte pédagogique ne proposent pas forcément les mêmes outils.\n\nLe menu propose Paragraphe, Titre principal, puis Titre niveau 2 à Titre niveau 5. Les tailles décroissantes rendent leur hiérarchie visible. Ces choix correspondent aux niveaux de titre H1 à H5 : choisir le niveau selon la structure du texte, pas seulement selon la taille souhaitée.\n\nLa liste des polices affiche chaque nom dans sa propre police lorsque son fichier est disponible. Elle distingue les polices PAIDEIA, celles du projet et vos polices personnelles. Le champ supérieur indique la police appliquée ; seul le survol ou le déplacement au clavier souligne une entrée dans la liste. Si plusieurs polices sont choisies rapidement, le dernier choix prévaut.\n\nLes menus Paragraphe et listes se ferment au clic extérieur ou sur une autre commande. Les commandes de liste conservent la sélection pour essayer un autre symbole ou une autre numérotation sans sélectionner à nouveau le texte.\n\nDans les champs qui proposent un fond, le bouton de fond ouvre son choix de couleur. Sa petite flèche ouvre uniquement Opacité, réglable de 0 à 100 %. Il s'agit d'un seul fond pour tout le champ, distinct du surlignage du texte. Le filet vertical distingue les deux zones du bouton.",
@@ -3430,9 +3443,11 @@
         "bandeau",
         "couverture de la leçon",
         "image du cours",
-        "header de la leçon"
+        "header de la leçon",
+        "taille du bandeau"
       ],
       "keywords": [
+        "taille",
         "hauteur",
         "dégradé",
         "titre",

@@ -97,7 +97,6 @@ const RESIZE_HANDLES: ResizeHandle[] = ["n", "s", "e", "w", "nw", "ne", "sw", "s
 const MIN_RESIZE_PERCENT = 1;
 const MAX_BLUR_LEVEL = 10;
 const BLUR_EDGE_PADDING_PX = 150;
-const SVG_EDGE_SAMPLE_PERCENT = 0.01;
 const HISTORY_LIMIT = 20;
 
 function blurLevel(value: number) {
@@ -416,31 +415,6 @@ function annotationBounds(annotation: NativeAnnotation) {
   };
 }
 
-function renderBlurEdgeTile({
-  height,
-  imageSrc,
-  viewBox,
-  width,
-  x,
-  y
-}: {
-  height: number;
-  imageSrc: string;
-  viewBox: string;
-  width: number;
-  x: number;
-  y: number;
-}) {
-  if (width <= 0 || height <= 0) {
-    return null;
-  }
-  return (
-    <svg height={height} overflow="hidden" preserveAspectRatio="none" viewBox={viewBox} width={width} x={x} y={y}>
-      <image height="100" href={imageSrc} preserveAspectRatio="none" width="100" x="0" y="0" />
-    </svg>
-  );
-}
-
 function renderShapeBitmapBlur(
   annotation: Extract<NativeAnnotation, { kind: "rect" | "ellipse" }>,
   imageSrc: string | null,
@@ -459,6 +433,8 @@ function renderShapeBitmapBlur(
   const filterY = -padY;
   const filterWidth = 100 + padX * 2;
   const filterHeight = 100 + padY * 2;
+  const horizontalTiles = Math.ceil(padX / 100);
+  const verticalTiles = Math.ceil(padY / 100);
 
   return (
     <>
@@ -490,15 +466,19 @@ function renderShapeBitmapBlur(
       </defs>
       <g clipPath={`url(#${clipId})`}>
         <g filter={`url(#${filterId})`}>
+          {Array.from({ length: verticalTiles * 2 + 1 }, (_, index) => index - verticalTiles).flatMap((tileY) =>
+            Array.from({ length: horizontalTiles * 2 + 1 }, (_, index) => index - horizontalTiles)
+              .filter((tileX) => tileX !== 0 || tileY !== 0).map((tileX) => (
+            <image
+              height="100"
+              href={imageSrc}
+              key={`${tileX}:${tileY}`}
+              preserveAspectRatio="none"
+              transform={`translate(${tileX * 100 + (Math.abs(tileX) % 2 ? 100 : 0)} ${tileY * 100 + (Math.abs(tileY) % 2 ? 100 : 0)}) scale(${Math.abs(tileX) % 2 ? -1 : 1} ${Math.abs(tileY) % 2 ? -1 : 1})`}
+              width="100"
+            />
+          )))}
           <image height="100" href={imageSrc} preserveAspectRatio="none" width="100" x="0" y="0" />
-          {renderBlurEdgeTile({ height: 100, imageSrc, viewBox: `0 0 ${SVG_EDGE_SAMPLE_PERCENT} 100`, width: padX, x: -padX, y: 0 })}
-          {renderBlurEdgeTile({ height: 100, imageSrc, viewBox: `${100 - SVG_EDGE_SAMPLE_PERCENT} 0 ${SVG_EDGE_SAMPLE_PERCENT} 100`, width: padX, x: 100, y: 0 })}
-          {renderBlurEdgeTile({ height: padY, imageSrc, viewBox: `0 0 100 ${SVG_EDGE_SAMPLE_PERCENT}`, width: 100, x: 0, y: -padY })}
-          {renderBlurEdgeTile({ height: padY, imageSrc, viewBox: `0 ${100 - SVG_EDGE_SAMPLE_PERCENT} 100 ${SVG_EDGE_SAMPLE_PERCENT}`, width: 100, x: 0, y: 100 })}
-          {renderBlurEdgeTile({ height: padY, imageSrc, viewBox: `0 0 ${SVG_EDGE_SAMPLE_PERCENT} ${SVG_EDGE_SAMPLE_PERCENT}`, width: padX, x: -padX, y: -padY })}
-          {renderBlurEdgeTile({ height: padY, imageSrc, viewBox: `${100 - SVG_EDGE_SAMPLE_PERCENT} 0 ${SVG_EDGE_SAMPLE_PERCENT} ${SVG_EDGE_SAMPLE_PERCENT}`, width: padX, x: 100, y: -padY })}
-          {renderBlurEdgeTile({ height: padY, imageSrc, viewBox: `0 ${100 - SVG_EDGE_SAMPLE_PERCENT} ${SVG_EDGE_SAMPLE_PERCENT} ${SVG_EDGE_SAMPLE_PERCENT}`, width: padX, x: -padX, y: 100 })}
-          {renderBlurEdgeTile({ height: padY, imageSrc, viewBox: `${100 - SVG_EDGE_SAMPLE_PERCENT} ${100 - SVG_EDGE_SAMPLE_PERCENT} ${SVG_EDGE_SAMPLE_PERCENT} ${SVG_EDGE_SAMPLE_PERCENT}`, width: padX, x: 100, y: 100 })}
         </g>
       </g>
     </>

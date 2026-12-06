@@ -28,6 +28,15 @@ const {
 } = await vite.ssrLoadModule("/src/features/designer-actions/designerHelpRegistry.ts");
 const { DESIGNER_DOCUMENTATION_REGISTRY } = await vite.ssrLoadModule("/src/features/designer-actions/designerDocumentationRegistry.ts");
 const { resolveDesignerHelp, resolveDesignerHelpSubject, suggestDesignerHelp } = await vite.ssrLoadModule("/src/features/designer-actions/designerHelpEngine.ts");
+assert.deepEqual(
+  suggestDesignerHelp("taille").map((suggestion) => [suggestion.id, resolveDesignerHelp(suggestion.command)?.subjectId]),
+  [
+    ["documentation:barre-rich-text-2", "barre-rich-text-2"],
+    ["documentation:activite-image-2", "activite-image-2"],
+    ["documentation:parametres-de-la-lecon-et-bandeau-3", "parametres-de-la-lecon-et-bandeau-3"]
+  ],
+  "Le mot taille doit proposer la police, l’image et le bandeau sans action implicite"
+);
 const {
   ACTIVITY_BACKGROUND_BLOCK_TYPES,
   supportsActivityBackgroundProperty
