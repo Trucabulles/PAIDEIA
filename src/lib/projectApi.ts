@@ -1355,7 +1355,7 @@ export async function stagePointOfInterestMarkerAsset(
   blockId: string,
   markerId: string,
   file: File,
-  assetKind: "image" | "video" | "audio" | "subtitle",
+  assetKind: "image" | "audio" | "subtitle",
   reuseAssetRef?: string | null
 ): Promise<string> {
   const bytes = Array.from(new Uint8Array(await file.arrayBuffer()));
@@ -1366,6 +1366,22 @@ export async function stagePointOfInterestMarkerAsset(
     fileName: file.name,
     fileBytes: bytes,
     assetKind,
+    reuseAssetRef: reuseAssetRef ?? null
+  });
+}
+
+export async function stagePointOfInterestMarkerVideoFromPath(
+  projectPath: string,
+  blockId: string,
+  markerId: string,
+  sourcePath: string,
+  reuseAssetRef?: string | null
+): Promise<string> {
+  return invokeCommand<string>("stage_point_of_interest_marker_video_from_path", {
+    projectPath,
+    blockId,
+    markerId,
+    sourcePath,
     reuseAssetRef: reuseAssetRef ?? null
   });
 }

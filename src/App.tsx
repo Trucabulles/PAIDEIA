@@ -349,6 +349,7 @@ import {
   applyActivityItemCrop as persistActivityItemCrop,
   uploadBlockAsset,
   stagePointOfInterestMarkerAsset,
+  stagePointOfInterestMarkerVideoFromPath,
   stageDesignerBackgroundAsset,
   uploadVideoBlockAssetFromPath,
   uploadAttachmentFile,
@@ -12862,7 +12863,7 @@ export default function App() {
   async function handleUploadPointOfInterestMarkerAsset(
     markerId: string,
     file: File,
-    kind: "image" | "video" | "audio" | "subtitle"
+    kind: "image" | "audio" | "subtitle"
   ): Promise<string> {
     if (!selectedBlock || selectedBlock.type !== "point-of-interest") {
       throw new Error(t("import.failedMessage"));
@@ -12874,9 +12875,7 @@ export default function App() {
 
     setImportDialog({
       status: "running",
-      title: kind === "video"
-        ? t("media.loadingVideo")
-        : kind === "audio"
+      title: kind === "audio"
           ? t("media.loadingAudio")
           : t("import.running")
     });
@@ -12889,7 +12888,7 @@ export default function App() {
         if (duplicate) {
           setImportDialog(null);
           reuseAssetRef = await askDuplicateAssetChoice(duplicate, kind);
-          setImportDialog({ status: "running", title: kind === "video" ? t("media.loadingVideo") : kind === "audio" ? t("media.loadingAudio") : t("import.running") });
+          setImportDialog({ status: "running", title: kind === "audio" ? t("media.loadingAudio") : t("import.running") });
         }
       }
       const assetRef = await stagePointOfInterestMarkerAsset(
@@ -12899,6 +12898,35 @@ export default function App() {
         file,
         kind,
         reuseAssetRef
+      );
+      setImportDialog(null);
+      return assetRef;
+    } catch (error) {
+      setImportDialog({
+        status: "error",
+        doneTitle: t("import.loadingInterrupted"),
+        message: error instanceof Error ? error.message : t("import.failedMessage")
+      });
+      throw error;
+    }
+  }
+
+  async function handleUploadPointOfInterestMarkerVideoPath(markerId: string, sourcePath: string): Promise<string> {
+    if (!selectedBlock || selectedBlock.type !== "point-of-interest") {
+      throw new Error(t("import.failedMessage"));
+    }
+    setImportDialog({ status: "running", title: t("media.loadingVideo") });
+    try {
+      await allowImportIndicatorToPaint();
+      let reuseAssetRef: string | null = null;
+      const duplicate = await inspectProjectAssetDuplicateFromPath(currentProjectPath, sourcePath);
+      if (duplicate) {
+        setImportDialog(null);
+        reuseAssetRef = await askDuplicateAssetChoice(duplicate, "video");
+        setImportDialog({ status: "running", title: t("media.loadingVideo") });
+      }
+      const assetRef = await stagePointOfInterestMarkerVideoFromPath(
+        currentProjectPath, selectedBlock.id, markerId, sourcePath, reuseAssetRef
       );
       setImportDialog(null);
       return assetRef;
@@ -21292,6 +21320,7 @@ export default function App() {
           handleReplaceAttachment,
           handleUploadAttachment,
           handleUploadPointOfInterestMarkerAsset,
+          handleUploadPointOfInterestMarkerVideoPath,
           importQuizQuestionsFromBank,
           normalizeQuizData,
           normalizeSlidesActivityItems,

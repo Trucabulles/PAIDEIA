@@ -55,7 +55,8 @@ export type PointOfInterestActivityEditorProps = {
   onStagePointerMove: (event: PointerEvent<HTMLDivElement>) => void;
   onStagePointerUp: () => void;
   onUpdateMarker: (markerId: string, patch: Partial<PointOfInterestMarker>) => void;
-  onUploadMarkerAsset: (markerId: string, file: File, kind: "image" | "video" | "audio" | "subtitle") => Promise<string>;
+  onUploadMarkerAsset: (markerId: string, file: File, kind: "image" | "audio" | "subtitle") => Promise<string>;
+  onUploadMarkerVideoPath: (markerId: string, sourcePath: string) => Promise<string>;
   resolveAssetUrl: (assetRef?: string | null) => string | null;
   renderMarkerRichTextField: (params: {
     className?: string;

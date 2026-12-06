@@ -392,8 +392,9 @@ type InlineBlockEditorFeatures = {
   handleUploadPointOfInterestMarkerAsset: (
     markerId: string,
     file: File,
-    kind: "image" | "video" | "audio" | "subtitle"
+    kind: "image" | "audio" | "subtitle"
   ) => Promise<string>;
+  handleUploadPointOfInterestMarkerVideoPath: (markerId: string, sourcePath: string) => Promise<string>;
   importQuizQuestionsFromBank: (bankId: string, questionIds: string[]) => Promise<void>;
   normalizeQuizData: (quiz: QuizActivityData | null | undefined) => QuizActivityData;
   normalizeSlidesActivityItems: (items: ActivityItem[]) => ActivityItem[];
@@ -506,6 +507,7 @@ export function InlineBlockEditor({
     handleUploadAttachment,
     handleUploadActivityBackground,
     handleUploadPointOfInterestMarkerAsset,
+    handleUploadPointOfInterestMarkerVideoPath,
     handleUploadSituationalDialogueCharacterPose,
     handleUploadSelectedBlockAsset,
     handleUploadSelectedVideoPath,
@@ -1417,6 +1419,7 @@ export function InlineBlockEditor({
                   void removeSelectedBlockImage();
                 }}
                 onUploadMarkerAsset={handleUploadPointOfInterestMarkerAsset}
+                onUploadMarkerVideoPath={handleUploadPointOfInterestMarkerVideoPath}
                 resolveAssetUrl={(assetRef) => buildAssetUrl(currentProjectPath, assetRef)}
                 renderMarkerRichTextField={({ className, field, html, label, marker, placeholder }) =>
                   renderPointOfInterestMarkerRichTextFieldForBlock({

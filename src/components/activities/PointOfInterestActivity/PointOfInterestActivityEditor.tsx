@@ -60,6 +60,7 @@ export function PointOfInterestActivityEditor({
   onStagePointerUp,
   onUpdateMarker,
   onUploadMarkerAsset,
+  onUploadMarkerVideoPath,
   resolveAssetUrl,
   renderMarkerRichTextField,
   title
@@ -229,6 +230,7 @@ export function PointOfInterestActivityEditor({
                     marker={marker}
                     onChange={(media) => onUpdateMarker(marker.id, { media })}
                     onUpload={(file, kind) => onUploadMarkerAsset(marker.id, file, kind)}
+                    onVideoPathUpload={(sourcePath) => onUploadMarkerVideoPath(marker.id, sourcePath)}
                     optimizationAvailable={optimizationAvailable}
                     projectPath={projectPath}
                     resolveAssetUrl={resolveAssetUrl}

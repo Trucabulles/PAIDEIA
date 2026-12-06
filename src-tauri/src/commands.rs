@@ -23177,6 +23177,102 @@ pub fn stage_designer_background_asset(
 }
 
 #[tauri::command]
+pub async fn stage_point_of_interest_marker_video_from_path(
+    project_path: String,
+    block_id: String,
+    marker_id: String,
+    source_path: String,
+    reuse_asset_ref: Option<String>,
+) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        stage_point_of_interest_marker_video_from_path_sync(
+            project_path,
+            block_id,
+            marker_id,
+            source_path,
+            reuse_asset_ref,
+        )
+    })
+    .await
+    .map_err(|error| format!("L'import de la vidéo a été interrompu : {error}"))?
+}
+
+fn stage_point_of_interest_marker_video_from_path_sync(
+    project_path: String,
+    block_id: String,
+    _marker_id: String,
+    source_path: String,
+    reuse_asset_ref: Option<String>,
+) -> Result<String, String> {
+    let source = PathBuf::from(&source_path);
+    let metadata = fs::metadata(&source)
+        .map_err(|_| "Le fichier vidéo sélectionné est introuvable ou inaccessible.".to_string())?;
+    if !metadata.is_file() {
+        return Err("Le chemin sélectionné ne correspond pas à un fichier vidéo.".to_string());
+    }
+    let file_name = source
+        .file_name()
+        .and_then(|value| value.to_str())
+        .ok_or_else(|| "Le nom du fichier vidéo sélectionné est invalide.".to_string())?
+        .to_string();
+    let extension = source
+        .extension()
+        .and_then(|value| value.to_str())
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    if !matches!(extension.as_str(), "mp4" | "webm" | "ogg" | "ogv") {
+        return Err("Le format de cette vidéo n'est pas pris en charge.".to_string());
+    }
+
+    let project = load_project_from_path(&project_path)?;
+    let block = project
+        .course
+        .modules
+        .iter()
+        .flat_map(|module| module.chapters.iter())
+        .flat_map(|chapter| chapter.pages.iter())
+        .flat_map(|page| page.blocks.iter())
+        .find(|block| block.id == block_id)
+        .ok_or_else(|| "Activité Points d'intérêt introuvable.".to_string())?;
+    if block.block_type != "point-of-interest" {
+        return Err("L'activité sélectionnée n'est pas un point d'intérêt.".to_string());
+    }
+
+    let assets_dir = resolve_project_path(&project_path).join("assets");
+    fs::create_dir_all(&assets_dir).map_err(|err| err.to_string())?;
+    let asset_ref = if let Some(existing_ref) = reuse_asset_ref.as_deref() {
+        let mut incoming = BufReader::new(fs::File::open(&source).map_err(|err| err.to_string())?);
+        validated_matching_reused_asset_ref(
+            &assets_dir,
+            existing_ref,
+            &file_name,
+            metadata.len(),
+            &mut incoming,
+        )?
+    } else {
+        unique_project_asset_ref(&assets_dir, &manual_block_asset_ref(&block_id, &file_name))
+    };
+    if reuse_asset_ref.is_some() {
+        return Ok(asset_ref);
+    }
+
+    let asset_path = assets_dir.join(&asset_ref);
+    if let Some(parent) = asset_path.parent() {
+        fs::create_dir_all(parent).map_err(|err| err.to_string())?;
+    }
+    let temporary_path = asset_path.with_extension(format!("{extension}.part"));
+    if let Err(error) = fs::copy(&source, &temporary_path) {
+        let _ = fs::remove_file(&temporary_path);
+        return Err(format!("La copie de la vidéo a échoué : {error}"));
+    }
+    if let Err(error) = fs::rename(&temporary_path, &asset_path) {
+        let _ = fs::remove_file(&temporary_path);
+        return Err(format!("La copie de la vidéo n'a pas pu être finalisée : {error}"));
+    }
+    Ok(asset_ref)
+}
+
+#[tauri::command]
 pub fn stage_point_of_interest_marker_asset(
     project_path: String,
     block_id: String,
@@ -29726,6 +29822,75 @@ mod html_package_tests {
         ));
         fs::create_dir_all(&path).expect("create temporary assets directory");
         path
+    }
+
+    #[test]
+    fn point_of_interest_video_from_path_copies_and_reuses_without_byte_bridge() {
+        let project_root = temporary_assets_dir("poi-video-from-path");
+        let project_path = project_root.to_string_lossy().to_string();
+        let mut block = sample_quiz_block();
+        block.id = "poi_block".to_string();
+        block.block_type = "point-of-interest".to_string();
+        block.quiz = None;
+        save_project_to_path(
+            &project_path,
+            &sample_project(vec![sample_chapter("chapter-1", "Points d'intérêt", block, None)]),
+        )
+        .unwrap();
+        let source = project_root.join("sample.webm");
+        fs::write(&source, b"sample video bytes").unwrap();
+        let source_path = source.to_string_lossy().to_string();
+
+        let asset_ref = stage_point_of_interest_marker_video_from_path_sync(
+            project_path.clone(), "poi_block".to_string(), "marker-1".to_string(),
+            source_path.clone(), None,
+        )
+        .unwrap();
+        assert_eq!(fs::read(project_root.join("assets").join(&asset_ref)).unwrap(), b"sample video bytes");
+        let reused_ref = stage_point_of_interest_marker_video_from_path_sync(
+            project_path.clone(), "poi_block".to_string(), "marker-2".to_string(),
+            source_path, Some(asset_ref.clone()),
+        )
+        .unwrap();
+        assert_eq!(reused_ref, asset_ref);
+        assert!(fs::read_dir(project_root.join("assets/video")).unwrap().count() == 1);
+        fs::remove_dir_all(project_root).unwrap();
+    }
+
+    #[test]
+    fn point_of_interest_video_from_path_accepts_large_fixture_when_provided() {
+        let Ok(source_path) = std::env::var("PAIDEIA_POI_VIDEO_FIXTURE") else { return; };
+        let project_root = temporary_assets_dir("poi-large-video-from-path");
+        let project_path = project_root.to_string_lossy().to_string();
+        let mut block = sample_quiz_block();
+        block.id = "poi_block".to_string();
+        block.block_type = "point-of-interest".to_string();
+        block.quiz = None;
+        save_project_to_path(
+            &project_path,
+            &sample_project(vec![sample_chapter("chapter-1", "Points d'intérêt", block, None)]),
+        )
+        .unwrap();
+        let asset_ref = stage_point_of_interest_marker_video_from_path_sync(
+            project_path, "poi_block".to_string(), "marker-1".to_string(),
+            source_path.clone(), None,
+        )
+        .unwrap();
+        let source = PathBuf::from(source_path);
+        let copied = project_root.join("assets").join(asset_ref);
+        assert_eq!(fs::metadata(&source).unwrap().len(), fs::metadata(&copied).unwrap().len());
+        let mut source_file = fs::File::open(&source).unwrap();
+        let mut copied_file = fs::File::open(&copied).unwrap();
+        for offset in [0, fs::metadata(&source).unwrap().len() / 2, fs::metadata(&source).unwrap().len() - 64] {
+            source_file.seek(SeekFrom::Start(offset)).unwrap();
+            copied_file.seek(SeekFrom::Start(offset)).unwrap();
+            let mut original = [0u8; 64];
+            let mut copy = [0u8; 64];
+            source_file.read_exact(&mut original).unwrap();
+            copied_file.read_exact(&mut copy).unwrap();
+            assert_eq!(copy, original);
+        }
+        fs::remove_dir_all(project_root).unwrap();
     }
 
     #[test]

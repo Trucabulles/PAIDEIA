@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
+import { open as openDialog } from "@tauri-apps/plugin-dialog";
 import { AuthoringButton, AuthoringFileButton } from "../../authoring";
 import { getAssetPickerAccept } from "../../../app/mediaAssets";
 import type { PointOfInterestMarker, PointOfInterestMarkerMedia } from "../../../types/project";
@@ -19,8 +20,9 @@ type Props = {
   onChange: (media: PointOfInterestMarkerMedia | null) => void;
   onUpload: (
     file: File,
-    kind: "image" | "video" | "audio" | "subtitle"
+    kind: "image" | "audio" | "subtitle"
   ) => Promise<string>;
+  onVideoPathUpload: (sourcePath: string) => Promise<string>;
   optimizationAvailable: boolean;
   projectPath: string;
   subtitleGenerationConfiguration: {
@@ -47,6 +49,7 @@ export function PointOfInterestMarkerMediaEditor({
   marker,
   onChange,
   onUpload,
+  onVideoPathUpload,
   optimizationAvailable,
   projectPath,
   resolveAssetUrl,
@@ -98,7 +101,7 @@ export function PointOfInterestMarkerMediaEditor({
     return () => { cancelled = true; };
   }, [blockId, media?.assetRef, media?.optimizedAssetRef, media?.type, open, optimizationAvailable, projectPath]);
 
-  async function upload(file: File, kind: "image" | "video" | "audio") {
+  async function upload(file: File, kind: "image" | "audio") {
     setBusy(true);
     setOpen(false);
     try {
@@ -107,8 +110,32 @@ export function PointOfInterestMarkerMediaEditor({
         type: kind,
         assetRef,
         fileName: file.name,
-        originalAssetRef: kind === "video" ? assetRef : null,
+        originalAssetRef: null,
         imageAccessibility: kind === "image" ? { altText: "", decorative: false } : null
+      });
+      setOpen(true);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function chooseVideoFile() {
+    const selected = await openDialog({
+      multiple: false,
+      directory: false,
+      filters: [{ name: t("activity.media"), extensions: ["mp4", "webm", "ogg", "ogv"] }]
+    });
+    if (typeof selected !== "string") return;
+    setBusy(true);
+    setOpen(false);
+    try {
+      const assetRef = await onVideoPathUpload(selected);
+      onChange({
+        type: "video",
+        assetRef,
+        fileName: selected.split(/[\\/]/).pop() || "video",
+        originalAssetRef: assetRef,
+        imageAccessibility: null
       });
       setOpen(true);
     } finally {
@@ -174,7 +201,7 @@ export function PointOfInterestMarkerMediaEditor({
             ) : null}
             <div className={styles.markerMediaChoices}>
               <AuthoringFileButton accept={getAssetPickerAccept("image")} disabled={busy} onFileSelect={(file) => void upload(file, "image")}>{t("activity.image", undefined, "Image")}</AuthoringFileButton>
-              <AuthoringFileButton accept={getAssetPickerAccept("video")} disabled={busy} onFileSelect={(file) => void upload(file, "video")}>{t("activity.media", undefined, "Vidéo")}</AuthoringFileButton>
+              <button className="media-picker-button" disabled={busy} onClick={() => void chooseVideoFile()} type="button">{t("activity.media", undefined, "Vidéo")}</button>
               <AuthoringFileButton accept={getAssetPickerAccept("audio")} disabled={busy} onFileSelect={(file) => void upload(file, "audio")}>{t("activity.audio", undefined, "Audio")}</AuthoringFileButton>
             </div>
             {media?.type === "image" ? (

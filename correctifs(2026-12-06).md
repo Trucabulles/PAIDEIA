@@ -46,3 +46,11 @@ Les vérifications automatiques ci-dessus ne prouvent pas à elles seules le ren
 7. Image : annoter et flouter une image, enregistrer puis rouvrir l’annotation ; contrôler le rendu et le texte alternatif dans l’éditeur, la prévisualisation LMS, le SCORM et le PDF. Vérifier aussi le remplacement, la suppression et l’avertissement de recadrage.
 
 La recette SCORM et ces contrôles visuels ne sont pas déclarés réussis tant qu’ils n’ont pas été exécutés sur un paquet et des médias représentatifs.
+
+## Correctif complémentaire après la version 1.1.26340
+
+L’import d’une vidéo dans le panneau d’un point d’intérêt utilisait encore le fichier fourni par le navigateur, puis convertissait son contenu entier en tableau d’octets JavaScript pour la recherche de doublons et la copie. Le WebM de test « First 8K Video from Space » (3 248 630 125 octets) échouait à cette étape dans WebView2, tandis que l’activité Vidéo utilisait déjà un chemin local et une copie native sans chargement intégral en mémoire.
+
+Le bouton vidéo de Points d’intérêt ouvre désormais le même sélecteur natif que l’activité Vidéo. Le contrôle de doublon lit le fichier depuis son chemin par flux ; la copie du fichier vers les ressources du projet est exécutée côté Rust sur un thread bloquant, via un fichier temporaire renommé après copie. La référence du média et de sa source est ensuite conservée dans le point d’intérêt comme auparavant. Les parcours image, audio et sous-titres ne changent pas.
+
+Vérifications : construction de l’interface et `cargo check --locked` réussis ; test Rust de copie et de réutilisation d’un doublon réussi ; test Rust avec le WebM réel de 3,25 Go réussi (taille et portions au début, au milieu et à la fin identiques après copie). Après reprise sur le nouveau poste, la construction de l’interface, `cargo check --locked` et le test du modèle PDF ont de nouveau réussi. L’import du WebM dans l’application de développement a été validé par l’utilisateur. La prévisualisation LMS et l’export SCORM n’ont pas été testés séparément. Ce correctif n’est pas encore inclus dans une nouvelle version publiée.
