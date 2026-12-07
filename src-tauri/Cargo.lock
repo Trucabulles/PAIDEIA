@@ -2547,7 +2547,7 @@ dependencies = [
 
 [[package]]
 name = "paideia"
-version = "1.1.26340"
+version = "1.1.26341"
 dependencies = [
  "ammonia",
  "base64 0.22.1",

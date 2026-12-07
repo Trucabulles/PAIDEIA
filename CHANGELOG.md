@@ -1,5 +1,9 @@
 # Changelog PAIDEIA
 
+## 1.1.26341 - 7 décembre 2026
+
+- Correctif de l’import SCORM : prise en charge des documents DOCX, XLSX, PPTX, ODT, ODS et ODP embarqués.
+
 ## 1.1.26340 - 6 décembre 2026
 
 - Correction de l’import des vidéos volumineuses dans les panneaux de l’activité Points d’intérêt.

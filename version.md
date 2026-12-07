@@ -2,6 +2,14 @@
 
 Ce fichier consigne les versions produit de PAIDEIA, les dates de mise à jour et les changements principaux.
 
+## Version 1.1.26341
+
+Date de mise à jour : 7 décembre 2026.
+
+- Version produit, interface et générateur SCORM : `1.1.26341`.
+- Version technique npm, Tauri, Cargo et MSI : `1.1.26341`.
+
+
 ## Version 1.1.26340
 
 Date de mise à jour : 6 décembre 2026.

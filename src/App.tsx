@@ -2735,7 +2735,7 @@ export default function App() {
   const moduleDraft = "Module principal";
   const [chapterDraft, setChapterDraft] = useState("");
   const pageDraft = "Nouvelle page";
-  const snapshotVersion = "v1.1.26340";
+  const snapshotVersion = "v1.1.26341";
   const [importDestinationRoot, setImportDestinationRoot] = useState("");
   const [isLibraryRootReady, setIsLibraryRootReady] = useState(false);
   const [appLanguage, setAppLanguage] = useState<AppLanguage>(() => detectInitialAppLanguage());

@@ -23,6 +23,78 @@ const FORBIDDEN_EXTENSIONS: &[&str] = &[
     "psm1", "reg", "scr", "sys", "vbe", "vbs", "wsf", "wsh",
 ];
 
+fn document_archive_kind(path: &Path) -> Option<&'static str> {
+    let extension = path.extension()?.to_str()?;
+    match extension.to_ascii_lowercase().as_str() {
+        "docx" => Some("word/document.xml"),
+        "xlsx" => Some("xl/workbook.xml"),
+        "pptx" => Some("ppt/presentation.xml"),
+        "odt" => Some("application/vnd.oasis.opendocument.text"),
+        "ods" => Some("application/vnd.oasis.opendocument.spreadsheet"),
+        "odp" => Some("application/vnd.oasis.opendocument.presentation"),
+        _ => None,
+    }
+}
+
+/// Inspect only the ZIP directory and the small ODF media type entry. Document
+/// contents remain opaque attachments and are never extracted here.
+fn valid_document_archive(path: &Path, kind: &str) -> bool {
+    let Ok(file) = fs::File::open(path) else {
+        return false;
+    };
+    let Ok(mut archive) = ZipArchive::new(file) else {
+        return false;
+    };
+    if archive.offset() != 0 || archive.len() > MAX_SCORM_ARCHIVE_ENTRIES {
+        return false;
+    }
+    if kind.starts_with("application/vnd.oasis.opendocument.") {
+        let has_content = archive.file_names().any(|name| name == "content.xml");
+        let has_manifest = archive
+            .file_names()
+            .any(|name| name == "META-INF/manifest.xml");
+        if !has_content || !has_manifest {
+            return false;
+        }
+        let Ok(mut mimetype) = archive.by_name("mimetype") else {
+            return false;
+        };
+        if mimetype.size() != kind.len() as u64 {
+            return false;
+        }
+        let mut value = String::new();
+        mimetype.read_to_string(&mut value).is_ok() && value == kind
+    } else {
+        let media_type = match kind {
+            "word/document.xml" => {
+                "application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"
+            }
+            "xl/workbook.xml" => {
+                "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"
+            }
+            "ppt/presentation.xml" => {
+                "application/vnd.openxmlformats-officedocument.presentationml.presentation.main+xml"
+            }
+            _ => return false,
+        };
+        if !archive.file_names().any(|name| name == "_rels/.rels")
+            || !archive.file_names().any(|name| name == kind)
+        {
+            return false;
+        }
+        let Ok(mut content_types) = archive.by_name("[Content_Types].xml") else {
+            return false;
+        };
+        if content_types.size() > 1024 * 1024 {
+            return false;
+        }
+        let mut xml = String::new();
+        content_types.read_to_string(&mut xml).is_ok()
+            && xml.contains(media_type)
+            && xml.contains(kind)
+    }
+}
+
 fn rejected_scorm_archive(reason: impl AsRef<str>) -> String {
     format!("PAIDEIA_SECURITY_ARCHIVE_REJECTED\n{}", reason.as_ref())
 }
@@ -193,7 +265,11 @@ pub(crate) fn extract_scorm_archive(source: &Path, destination: &Path) -> Result
             && (signature == *b"PK\x03\x04"
                 || signature == *b"PK\x05\x06"
                 || signature == *b"PK\x07\x08");
-        if executable || nested_zip {
+        let document_kind = document_archive_kind(&output_path);
+        if executable
+            || (nested_zip && document_kind.is_none())
+            || (document_kind.is_some() && !nested_zip)
+        {
             return Err(format!(
                 "PAIDEIA_SECURITY_FORBIDDEN_FILES\n- {}",
                 normalize_archive_name(entry.name())
@@ -232,6 +308,15 @@ pub(crate) fn extract_scorm_archive(source: &Path, destination: &Path) -> Result
             ));
         }
         output.sync_all().map_err(|err| err.to_string())?;
+        drop(output);
+        if let Some(kind) = document_kind {
+            if !valid_document_archive(&output_path, kind) {
+                return Err(format!(
+                    "PAIDEIA_SECURITY_FORBIDDEN_FILES\n- {}",
+                    enclosed.display()
+                ));
+            }
+        }
     }
     Ok(())
 }
@@ -638,6 +723,127 @@ mod tests {
         assert!(error.contains("assets/archive.zip"));
         fs::remove_dir_all(destination).expect("remove extraction root");
         fs::remove_file(archive_path).expect("remove nested archive");
+    }
+
+    #[test]
+    fn imports_office_and_opendocument_attachments_without_unpacking_them() {
+        let cases = [
+            ("docx", "word/document.xml", ""),
+            ("xlsx", "xl/workbook.xml", ""),
+            ("pptx", "ppt/presentation.xml", ""),
+            ("odt", "content.xml", "application/vnd.oasis.opendocument.text"),
+            ("ods", "content.xml", "application/vnd.oasis.opendocument.spreadsheet"),
+            ("odp", "content.xml", "application/vnd.oasis.opendocument.presentation"),
+        ];
+        for (extension, main_entry, media_type) in cases {
+            let document = std::io::Cursor::new(Vec::<u8>::new());
+            let mut document_zip = zip::ZipWriter::new(document);
+            if media_type.is_empty() {
+                for name in ["[Content_Types].xml", "_rels/.rels", main_entry] {
+                    document_zip
+                        .start_file(name, SimpleFileOptions::default())
+                        .expect("start Office entry");
+                    if name == "[Content_Types].xml" {
+                        let declared_type = match extension {
+                            "docx" => "application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml",
+                            "xlsx" => "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml",
+                            "pptx" => "application/vnd.openxmlformats-officedocument.presentationml.presentation.main+xml",
+                            _ => unreachable!(),
+                        };
+                        document_zip
+                            .write_all(
+                                format!(
+                                    "<Override PartName=\"/{main_entry}\" ContentType=\"{declared_type}\"/>"
+                                )
+                                .as_bytes(),
+                            )
+                            .expect("write Office content type");
+                    } else {
+                        document_zip.write_all(b"<xml/>").expect("write Office entry");
+                    }
+                }
+            } else {
+                document_zip
+                    .start_file("mimetype", SimpleFileOptions::default())
+                    .expect("start ODF media type");
+                document_zip
+                    .write_all(media_type.as_bytes())
+                    .expect("write ODF media type");
+                for name in ["META-INF/manifest.xml", main_entry] {
+                    document_zip
+                        .start_file(name, SimpleFileOptions::default())
+                        .expect("start ODF entry");
+                    document_zip.write_all(b"<xml/>").expect("write ODF entry");
+                }
+            }
+            let document_bytes = document_zip.finish().expect("finish document").into_inner();
+            let archive_path = std::env::temp_dir().join(format!(
+                "paideia-scorm-document-{extension}-{}.zip",
+                Utc::now().timestamp_nanos_opt().unwrap_or_default()
+            ));
+            let file = fs::File::create(&archive_path).expect("create SCORM");
+            let mut archive = zip::ZipWriter::new(file);
+            let asset_name = format!("assets/document.{extension}");
+            archive
+                .start_file(&asset_name, SimpleFileOptions::default())
+                .expect("start document attachment");
+            archive
+                .write_all(&document_bytes)
+                .expect("write document attachment");
+            archive.finish().expect("finish SCORM");
+
+            preflight_scorm_archive(&archive_path).expect("preflight should pass");
+            let destination = archive_path.with_extension("extracted");
+            fs::create_dir_all(&destination).expect("create extraction root");
+            extract_scorm_archive(&archive_path, &destination).expect("document should import");
+            assert_eq!(
+                fs::read(destination.join(&asset_name)).expect("read copied document"),
+                document_bytes
+            );
+            assert!(!destination.join(main_entry).exists());
+            fs::remove_dir_all(destination).expect("remove extraction root");
+            fs::remove_file(archive_path).expect("remove SCORM");
+        }
+    }
+
+    #[test]
+    fn rejects_a_zip_renamed_as_a_document() {
+        let document = std::io::Cursor::new(Vec::<u8>::new());
+        let mut document_zip = zip::ZipWriter::new(document);
+        for (name, content) in [
+            (
+                "[Content_Types].xml",
+                b"<Override PartName=\"/word/document.xml\" ContentType=\"application/octet-stream\"/>"
+                    .as_slice(),
+            ),
+            ("_rels/.rels", b"<xml/>".as_slice()),
+            ("word/document.xml", b"<xml/>".as_slice()),
+        ] {
+            document_zip
+                .start_file(name, SimpleFileOptions::default())
+                .expect("start misleading entry");
+            document_zip.write_all(content).expect("write entry");
+        }
+        let document_bytes = document_zip.finish().expect("finish ZIP").into_inner();
+        let archive_path = std::env::temp_dir().join(format!(
+            "paideia-scorm-renamed-{}.zip",
+            Utc::now().timestamp_nanos_opt().unwrap_or_default()
+        ));
+        let file = fs::File::create(&archive_path).expect("create SCORM");
+        let mut archive = zip::ZipWriter::new(file);
+        archive
+            .start_file("assets/fake.docx", SimpleFileOptions::default())
+            .expect("start fake document");
+        archive.write_all(&document_bytes).expect("write fake document");
+        archive.finish().expect("finish SCORM");
+
+        let destination = archive_path.with_extension("extracted");
+        fs::create_dir_all(&destination).expect("create extraction root");
+        let error = extract_scorm_archive(&archive_path, &destination)
+            .expect_err("renamed ZIP must be rejected");
+        assert!(error.contains("assets/fake.docx"));
+        fs::remove_dir_all(destination).expect("remove extraction root");
+        fs::remove_file(archive_path).expect("remove SCORM");
     }
 
     #[test]
